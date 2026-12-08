@@ -8,6 +8,7 @@ namespace WebApplication1.Models
         Guid? SessionId = null,
         string? Scenario = null,
         string? Lang = null,
-        string? Level = null
+        string? Level = null,
+        bool IsVoice = false
     );
 }

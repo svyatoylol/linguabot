@@ -7,6 +7,7 @@ public class ExerciseResponse
     public string Type { get; set; } = "MultipleChoice";
     public string Category { get; set; } = "Grammar";
     public string Level { get; set; } = "A1-A2";
+    public string LanguageCode { get; set; } = "en";
     public string Question { get; set; } = "";
     public List<string> Options { get; set; } = new();
     public string Explanation { get; set; } = "";

@@ -30,15 +30,15 @@ namespace WebApplication1.Services.Chat
         private static readonly HashSet<string> SupportedScenarios =
             new(StringComparer.OrdinalIgnoreCase)
             {
-                "introduction", "cafe", "shop", "directions", "transport", "hotel", "trip",
+                "introduction", "cafe", "shop", "shopping", "directions", "transport", "hotel", "trip", "trip_planning",
                 "interview", "job_interview", "job-interview", "business-meeting", "business_meeting",
-                "film", "airport", "doctor", "free_talk", "free-talk", "restaurant", "store"
+                "film", "movie_discussion", "airport", "doctor", "free_talk", "free-talk", "restaurant", "store"
             };
 
         private static readonly HashSet<string> SupportedLevels =
             new(StringComparer.OrdinalIgnoreCase)
             {
-                "A1", "A2", "A1-A2", "B1", "B2", "C1", "C2"
+                "A1", "A2", "A1-A2", "B1", "B2", "B1-B2", "C1", "C2"
             };
 
         public ContextValidationResult ValidateContextParameters(ChatRequest request, DialogueSession? session)
@@ -49,7 +49,7 @@ namespace WebApplication1.Services.Chat
             {
                 return new ContextValidationResult(
                     IsValid: false,
-                    ErrorMessage: $"Неподдерживаемый язык '{rawLang}'. Поддерживаются только: en, ru, pl.");
+                    ErrorMessage: $"Неподдерживаемый язык '{rawLang}'. Поддерживаются только: en, ru, es, pl, de, fr.");
             }
 
             // 2. Валидация сценария

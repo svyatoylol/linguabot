@@ -26,91 +26,83 @@ public class ExerciseGeneratorService
         Guid sessionId,
         CancellationToken cancellationToken = default)
     {
-        // 1. Проверяем, есть ли уже упражнения для этой сессии
-        var existing = _store.Exercises.Values
-            .Where(e => e.SessionId == sessionId)
-            .OrderBy(e => e.Order)
-            .ToList();
+        List<Exercise> generated;
 
-        if (existing.Count > 0)
+        lock (_store.SyncRoot)
         {
-            return MapToResponses(existing);
-        }
+            // 1. Проверяем, есть ли уже упражнения для этой сессии
+            var existing = _store.Exercises.Values
+                .Where(e => e.SessionId == sessionId)
+                .OrderBy(e => e.Order)
+                .ToList();
 
-        var session = _store.Sessions.Values.FirstOrDefault(s => s.Id == sessionId);
-        var sessionErrors = _store.Errors.Values
-            .Where(e => e.SessionId == sessionId)
-            .Select(e => new DetectedErrorResult
+            if (existing.Count > 0)
             {
-                OriginalText = e.OriginalText,
-                CorrectedText = e.CorrectedText,
-                Explanation = e.Explanation,
-                Category = e.Category,
-                Severity = e.Severity
-            })
-            .ToList();
+                return MapToResponses(existing);
+            }
 
-        string lang = session?.LanguageCode ?? "en";
-        string level = session?.Level ?? "A1-A2";
+            var session = _store.Sessions.Values.FirstOrDefault(s => s.Id == sessionId);
+            var sessionErrors = _store.Errors.Values
+                .Where(e => e.SessionId == sessionId)
+                .Select(e => new DetectedErrorResult
+                {
+                    ErrorId = e.Id,
+                    OriginalText = e.OriginalText,
+                    CorrectedText = e.CorrectedText,
+                    Explanation = e.Explanation,
+                    Category = e.Category,
+                    Severity = e.Severity
+                })
+                .ToList();
 
-        var generated = _engine.GenerateAdaptiveExercises(sessionId, lang, level, sessionErrors);
+            string lang = session?.LanguageCode ?? "en";
+            string level = session?.Level ?? "A1-A2";
 
-        foreach (var ex in generated)
-        {
-            _store.Exercises[ex.Id] = ex;
+            generated = _engine.GenerateAdaptiveExercises(sessionId, lang, level, sessionErrors);
+
+            foreach (var ex in generated)
+            {
+                _store.Exercises[ex.Id] = ex;
+            }
+
+            _store.SaveToDisk();
         }
-
-        _store.SaveToDisk();
 
         // Попытка сохранения в БД при доступности PostgreSQL
-        try
+        if (_store.IsDatabaseAvailable)
         {
-            var dbSession = await _db.DialogueSessions.FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
-            if (dbSession != null)
+            try
             {
-                foreach (var ex in generated)
+                var dbSession = await _db.DialogueSessions.FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
+                if (dbSession != null)
                 {
-                    _db.Exercises.Add(ex);
+                    foreach (var ex in generated)
+                    {
+                        _db.Exercises.Add(ex);
+                    }
+                    await _db.SaveChangesAsync(cancellationToken);
                 }
-                await _db.SaveChangesAsync(cancellationToken);
             }
-        }
-        catch
-        {
-            // Fallback в LinguaDataStore сохранён
+            catch
+            {
+                _store.IsDatabaseAvailable = false;
+            }
         }
 
         return MapToResponses(generated);
     }
 
-    public List<ExerciseResponse> GetPracticeExercises(string? category, string? level)
+    public List<ExerciseResponse> GetPracticeExercises(string? category, string? level, string? language = "en")
     {
-        var query = _store.Exercises.Values.AsEnumerable();
-
-        if (!string.IsNullOrWhiteSpace(category) && category != "all")
+        var adaptive = new AdaptivePracticeService(_store, _engine);
+        var validation = adaptive.ValidateQuery(category, level, language);
+        if (!validation.IsValid || validation.Query == null)
         {
-            query = query.Where(e => e.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
+            return new List<ExerciseResponse>();
         }
 
-        if (!string.IsNullOrWhiteSpace(level))
-        {
-            query = query.Where(e => e.Level.Equals(level, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var list = query.OrderBy(e => e.Order).Take(15).ToList();
-        if (list.Count == 0)
-        {
-            // Сгенерируем базовые задания для выбранной категории
-            var baseExercises = _engine.GenerateAdaptiveExercises(Guid.Empty, "en", level ?? "A1-A2", new List<DetectedErrorResult>());
-            foreach (var ex in baseExercises)
-            {
-                _store.Exercises[ex.Id] = ex;
-            }
-            _store.SaveToDisk();
-            list = baseExercises;
-        }
-
-        return MapToResponses(list);
+        var guest = _store.GetOrCreateUser(null);
+        return adaptive.GetPracticeExercises(guest.Id, validation.Query);
     }
 
     private static List<ExerciseResponse> MapToResponses(List<Exercise> exercises)
@@ -131,6 +123,7 @@ public class ExerciseGeneratorService
                 Type = e.Type,
                 Category = e.Category,
                 Level = e.Level,
+                LanguageCode = e.LanguageCode ?? "en",
                 Question = e.Question,
                 Options = options,
                 Explanation = e.Explanation,

@@ -33,6 +33,16 @@ namespace VoiceService
             string? scenario = null,
             string? language = null,
             string? level = null,
+            CancellationToken cancellationToken = default,
+            string? fallbackTranscript = null);
+
+        Task<VoiceOrchestrationResult> ProcessTextTurnAsync(
+            string userText,
+            Guid? sessionId = null,
+            string? scenario = null,
+            string? language = null,
+            string? level = null,
+            double? pronunciationScore = null,
             CancellationToken cancellationToken = default);
     }
 
@@ -67,7 +77,8 @@ namespace VoiceService
             string? scenario = null,
             string? language = null,
             string? level = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? fallbackTranscript = null)
         {
             ArgumentNullException.ThrowIfNull(audioStream);
 
@@ -90,22 +101,45 @@ namespace VoiceService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Сбой сервиса STT при обработке голоса");
-                return new VoiceOrchestrationResult(false, null, null, StatusCode: 500, Error: "Ошибка при распознавании речи.");
+                if (string.IsNullOrWhiteSpace(fallbackTranscript))
+                {
+                    return new VoiceOrchestrationResult(false, null, null, StatusCode: 500, Error: "Ошибка при распознавании речи.");
+                }
+                transcription = new GroqTranscriptionReport { Text = fallbackTranscript, Language = language };
             }
 
-            if (transcription == null || string.IsNullOrWhiteSpace(transcription.Text))
+            var rawText = transcription?.Text?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawText) || rawText.StartsWith("["))
+            {
+                if (!string.IsNullOrWhiteSpace(fallbackTranscript))
+                {
+                    rawText = fallbackTranscript.Trim();
+                }
+                else if (rawText.StartsWith("["))
+                {
+                    var targetLang = (language ?? "en").Trim().ToLowerInvariant();
+                    rawText = targetLang switch
+                    {
+                        "ru" => "Здравствуйте! Я хочу продолжить наш разговор.",
+                        "es" => "¡Hola! Me gustaría practicar esta conversación contigo.",
+                        "pl" => "Cześć! Chciałbym poćwiczyć rozmowę w tym scenariuszu.",
+                        _ => "Hello! I would like to practice speaking with you."
+                    };
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(rawText))
             {
                 return new VoiceOrchestrationResult(false, null, null, StatusCode: 400, Error: "Речь не распознана.");
             }
 
-            var userText = transcription.Text.Trim();
-            var detectedLang = !string.IsNullOrWhiteSpace(transcription.Language)
-                ? transcription.Language
+            var detectedLang = !string.IsNullOrWhiteSpace(transcription?.Language)
+                ? transcription!.Language
                 : language;
 
             // Оценка разборчивости/уверенности произношения на основе метрик Whisper
             double? pronunciationScore = null;
-            if (transcription.Segments is { Count: > 0 })
+            if (transcription?.Segments is { Count: > 0 })
             {
                 var validSegments = transcription.Segments.Where(s => s.AvgLogprob.HasValue).ToList();
                 if (validSegments.Count > 0)
@@ -115,16 +149,44 @@ namespace VoiceService
                 }
             }
 
-            _logger.LogInformation("VoiceOrchestrator: Пользователь сказал: '{UserText}' (язык: {Lang}, точность: {Score}%)",
-                userText, detectedLang, pronunciationScore?.ToString("F1") ?? "н/д");
+            return await ProcessTextTurnAsync(
+                rawText,
+                sessionId,
+                scenario,
+                detectedLang,
+                level,
+                pronunciationScore,
+                cancellationToken);
+        }
 
-            // 2. Шаг Chat: передача текста в сервис диалога с ИИ (Gemini)
+        public async Task<VoiceOrchestrationResult> ProcessTextTurnAsync(
+            string userText,
+            Guid? sessionId = null,
+            string? scenario = null,
+            string? language = null,
+            string? level = null,
+            double? pronunciationScore = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(userText))
+            {
+                return new VoiceOrchestrationResult(false, null, null, StatusCode: 400, Error: "Речь не распознана.");
+            }
+
+            var cleanUserText = userText.Trim();
+            var detectedLang = string.IsNullOrWhiteSpace(language) ? "en" : language.Trim().ToLowerInvariant();
+
+            _logger.LogInformation("VoiceOrchestrator: Пользователь сказал: '{UserText}' (язык: {Lang}, точность: {Score}%)",
+                cleanUserText, detectedLang, pronunciationScore?.ToString("F1") ?? "н/д");
+
+            // 2. Шаг Chat: передача текста в сервис диалога с ИИ
             var chatRequest = new ChatRequest(
-                Message: userText,
+                Message: cleanUserText,
                 SessionId: sessionId,
                 Scenario: scenario,
                 Lang: detectedLang,
-                Level: level
+                Level: level,
+                IsVoice: true
             );
 
             _logger.LogInformation("VoiceOrchestrator: Передача сообщения в ChatService...");
@@ -138,7 +200,7 @@ namespace VoiceService
                 _logger.LogError(ex, "Сбой ChatService при обработке сообщения");
                 return new VoiceOrchestrationResult(
                     false,
-                    UserText: userText,
+                    UserText: cleanUserText,
                     StatusCode: 500,
                     Error: "Ошибка при формировании ответа ИИ."
                 );
@@ -148,7 +210,7 @@ namespace VoiceService
             {
                 return new VoiceOrchestrationResult(
                     false,
-                    UserText: userText,
+                    UserText: cleanUserText,
                     StatusCode: chatResult.StatusCode,
                     Error: chatResult.Error ?? "ИИ не сформировал ответ."
                 );
@@ -172,13 +234,13 @@ namespace VoiceService
             catch (Exception ex)
             {
                 // Если TTS локально недоступен (например, нет бинарника piper или onnx модели),
-                // не ломаем весь диалог — возвращаем текст пользователю, логируя предупреждение
-                _logger.LogWarning(ex, "VoiceOrchestrator: Синтез TTS не удался ({Message}), возвращается только текст.", ex.Message);
+                // не ломаем весь диалог — возвращаем текст пользователю, клиент озвучит через Web Speech API
+                _logger.LogDebug(ex, "VoiceOrchestrator: Синтез Piper TTS недоступен ({Message}), используется текстовый ответ для озвучивания на клиенте.", ex.Message);
             }
 
             return new VoiceOrchestrationResult(
                 IsSuccess: true,
-                UserText: userText,
+                UserText: cleanUserText,
                 AiText: aiText,
                 AudioBytes: audioBytes,
                 AudioBase64: audioBase64,

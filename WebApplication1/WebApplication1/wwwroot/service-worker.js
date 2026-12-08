@@ -1,11 +1,11 @@
-const CACHE_NAME = 'linguabot-v10-cache';
+const CACHE_NAME = 'linguabot-v20-cache';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/styles.css',
-  '/styles.css?v=10',
+  '/styles.css?v=20',
   '/app.js',
-  '/app.js?v=10',
+  '/app.js?v=20',
   '/manifest.json'
 ];
 
@@ -27,9 +27,16 @@ self.addEventListener('activate', event => {
 });
 
 // Network-first стратегия: всегда запрашиваем свежую версию из сети,
-// а при отсутствии связи (офлайн-режим) используем кэш
+// а при отсутствии связи (офлайн-режим) используем кэш (API-запросы не перехватываем)
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
+  if (!event.request.url.startsWith('http')) return;
+  try {
+    const reqUrl = new URL(event.request.url);
+    if (reqUrl.pathname.startsWith('/api/') || reqUrl.pathname.startsWith('/ws/')) return;
+  } catch {
+    return;
+  }
 
   event.respondWith(
     fetch(event.request)

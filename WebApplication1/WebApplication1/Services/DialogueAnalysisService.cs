@@ -58,20 +58,24 @@ public class DialogueAnalysisService
 
         _store.Analyses[analysis.SessionId] = analysis;
 
-        // Сохраняем выявленные ошибки
+        // Сохраняем выявленные ошибки (с дедупликацией по сессии и тексту ошибки)
         foreach (var err in result.Errors)
         {
-            var de = new DetectedError
+            if (!_store.Errors.Values.Any(e => e.SessionId == sessionId &&
+                string.Equals(e.OriginalText, err.OriginalText, StringComparison.OrdinalIgnoreCase)))
             {
-                SessionId = sessionId,
-                OriginalText = err.OriginalText,
-                CorrectedText = err.CorrectedText,
-                Explanation = err.Explanation,
-                Category = err.Category,
-                Severity = err.Severity,
-                CreatedAt = DateTime.UtcNow
-            };
-            _store.Errors[de.Id] = de;
+                var de = new DetectedError
+                {
+                    SessionId = sessionId,
+                    OriginalText = err.OriginalText,
+                    CorrectedText = err.CorrectedText,
+                    Explanation = err.Explanation,
+                    Category = err.Category,
+                    Severity = err.Severity,
+                    CreatedAt = DateTime.UtcNow
+                };
+                _store.Errors[de.Id] = de;
+            }
         }
 
         // Проверяем и начисляем достижения
@@ -83,22 +87,25 @@ public class DialogueAnalysisService
         _store.SaveToDisk();
 
         // Попытка асинхронной записи в БД, если PostgreSQL доступен
-        try
+        if (_store.IsDatabaseAvailable)
         {
-            var dbSession = await _db.DialogueSessions.FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
-            if (dbSession != null)
+            try
             {
-                var existing = await _db.DialogueAnalyses.FirstOrDefaultAsync(a => a.SessionId == sessionId, cancellationToken);
-                if (existing == null)
+                var dbSession = await _db.DialogueSessions.FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
+                if (dbSession != null)
                 {
-                    _db.DialogueAnalyses.Add(analysis);
-                    await _db.SaveChangesAsync(cancellationToken);
+                    var existing = await _db.DialogueAnalyses.FirstOrDefaultAsync(a => a.SessionId == sessionId, cancellationToken);
+                    if (existing == null)
+                    {
+                        _db.DialogueAnalyses.Add(analysis);
+                        await _db.SaveChangesAsync(cancellationToken);
+                    }
                 }
             }
-        }
-        catch
-        {
-            // Fallback в LinguaDataStore уже выполнен
+            catch
+            {
+                _store.IsDatabaseAvailable = false;
+            }
         }
 
         return analysis;

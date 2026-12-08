@@ -1,0 +1,15 @@
+{
+    email admin@linguabot.app
+}
+
+swinki.ru, www.swinki.ru, 84.201.132.116.sslip.io, 84-201-132-116.sslip.io, 84.201.132.116.nip.io {
+    reverse_proxy linguabot:8080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto https
+    }
+}
+
+:80 {
+    redir https://swinki.ru{uri} permanent
+}

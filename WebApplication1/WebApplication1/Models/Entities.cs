@@ -39,6 +39,7 @@ public class UserSettings
     // Изучаемый язык и уровень
     public string LearningLanguage { get; set; } = "en";
     public string Level { get; set; } = "A1-A2";
+    public string? GeminiApiKey { get; set; }
 
     [JsonIgnore]
     public User User { get; set; } = null!;
@@ -172,6 +173,7 @@ public class Exercise
 
     public string Category { get; set; } = "Grammar"; // Grammar | Vocabulary | Listening
     public string Level { get; set; } = "A1-A2"; // A1-A2 | B1-B2 | C1
+    public string LanguageCode { get; set; } = "en"; // en | es | pl | ru
     public string Type { get; set; } = "MultipleChoice"; // MultipleChoice | FillInTheBlank | Translation | Listening
 
     public string Question { get; set; } = "";
@@ -295,6 +297,7 @@ public class DailyPlanItem
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid UserId { get; set; }
+    public string LanguageCode { get; set; } = "en";
 
     public int StepIndex { get; set; } // 1, 2, 3, 4
     public string Title { get; set; } = "";
@@ -304,6 +307,7 @@ public class DailyPlanItem
     public bool IsCompleted { get; set; } = false;
     public DateTime? CompletedAt { get; set; }
     public string DayDate { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-dd");
+    public string Source { get; set; } = "Gemini AI";
 
     [JsonIgnore]
     public User User { get; set; } = null!;

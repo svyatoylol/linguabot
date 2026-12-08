@@ -26,20 +26,25 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 });
 
 // 1. База данных PostgreSQL (ApplicationDbContext)
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
-if (string.IsNullOrWhiteSpace(connectionString))
+builder.Services.AddDbContext<ApplicationDbContext>((sp, options) =>
 {
-    connectionString = "Host=localhost;Port=5432;Database=linguabot_db;Username=postgres;Password=postgre";
-}
-
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseNpgsql(connectionString)
-);
+    var config = sp.GetRequiredService<IConfiguration>();
+    var connectionString = config.GetConnectionString("DefaultConnection");
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection")
+            ?? "Host=localhost;Port=5432;Database=linguabot_db;Username=postgres;Password=postgres";
+    }
+    options.UseNpgsql(connectionString);
+});
 
 // 2. Отказоустойчивое ядро данных и сервисы обучения
 builder.Services.AddSingleton<LinguaDataStore>();
 builder.Services.AddSingleton<ScenarioCatalog>();
 builder.Services.AddSingleton<IntelligentLanguageEngine>();
+builder.Services.AddSingleton<ExerciseEvaluationService>();
+builder.Services.AddSingleton<AdaptivePracticeService>();
+builder.Services.AddHttpClient<IAiProviderService, AiProviderService>();
 builder.Services.AddScoped<PlacementTestGeneratorService>();
 builder.Services.AddScoped<ExerciseGeneratorService>();
 builder.Services.AddScoped<DialogueAnalysisService>();
@@ -70,6 +75,7 @@ try
 {
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var dataStore = scope.ServiceProvider.GetRequiredService<LinguaDataStore>();
     db.Database.Migrate();
     try
     {
@@ -83,12 +89,20 @@ try
         ");
     }
     catch {}
+    dataStore.IsDatabaseAvailable = true;
     Console.WriteLine("[Database] PostgreSQL migrations applied successfully.");
 }
 catch (Exception ex)
 {
+    var dataStore = app.Services.GetService<LinguaDataStore>();
+    if (dataStore != null) dataStore.IsDatabaseAvailable = false;
     Console.WriteLine($"[Database Warning] PostgreSQL is not reachable: {ex.Message}. Using resilient LinguaDataStore (App_Data/linguabot_store.json) for offline/demo mode.");
 }
+
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
+});
 
 app.UseCors();
 app.UseDefaultFiles();
@@ -120,3 +134,5 @@ app.MapGet("/api/health", () => Results.Ok(new
 }));
 
 app.Run();
+
+public partial class Program { }

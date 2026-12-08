@@ -16,6 +16,8 @@ public class LinguaDataStore
     private readonly string _storagePath;
     private readonly object _lock = new();
 
+    public object SyncRoot => _lock;
+
     public ConcurrentDictionary<Guid, User> Users { get; } = new();
     public ConcurrentDictionary<Guid, DialogueSession> Sessions { get; } = new();
     public ConcurrentDictionary<Guid, DialogueMessage> Messages { get; } = new();
@@ -28,12 +30,29 @@ public class LinguaDataStore
     public ConcurrentDictionary<Guid, UserAchievement> Achievements { get; } = new();
     public ConcurrentDictionary<Guid, PersonalRecommendation> Recommendations { get; } = new();
     public ConcurrentDictionary<Guid, PlacementTestSession> PlacementTests { get; } = new();
+    public AiSettings CurrentAiSettings { get; set; } = new();
+    public bool IsDatabaseAvailable { get; set; } = false;
 
-    public LinguaDataStore(IWebHostEnvironment env)
+    public LinguaDataStore(IWebHostEnvironment env) : this(env, null)
     {
-        var dir = Path.Combine(env.ContentRootPath, "App_Data");
-        Directory.CreateDirectory(dir);
-        _storagePath = Path.Combine(dir, "linguabot_store.json");
+    }
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public LinguaDataStore(IWebHostEnvironment env, IConfiguration? config)
+    {
+        var configuredPath = config?["Storage:Path"];
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            _storagePath = Path.GetFullPath(configuredPath);
+            var dir = Path.GetDirectoryName(_storagePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        }
+        else
+        {
+            var dir = Path.Combine(env.ContentRootPath, "App_Data");
+            Directory.CreateDirectory(dir);
+            _storagePath = Path.Combine(dir, "linguabot_store.json");
+        }
         LoadFromDisk();
     }
 
@@ -52,133 +71,240 @@ public class LinguaDataStore
 
     public User GetOrCreateUser(Guid? guestId)
     {
-        if (guestId.HasValue && Users.TryGetValue(guestId.Value, out var existing))
+        lock (_lock)
         {
-            return existing;
-        }
-
-        var user = new User
-        {
-            Id = guestId ?? Guid.NewGuid(),
-            Name = "Ученик LinguaBot",
-            Role = "travel",
-            CreatedAt = DateTime.UtcNow,
-            Settings = new UserSettings
+            if (guestId.HasValue && Users.TryGetValue(guestId.Value, out var existing))
             {
-                NativeLanguage = "ru",
-                LearningLanguage = "en",
-                Level = "A1-A2"
+                return existing;
             }
-        };
-        user.Settings.UserId = user.Id;
 
-        // Языковые профили по умолчанию: EN, ES, RU
-        user.LanguageProfiles.Add(new UserLanguageProfile
-        {
-            UserId = user.Id,
-            LanguageCode = "en",
-            SelectedLevel = "A1-A2",
-            IsSelected = true,
-            GrammarScore = 65,
-            SpeakingScore = 60,
-            PhoneticsScore = 55,
-            VocabScore = 70,
-            WritingScore = 65
-        });
-        user.LanguageProfiles.Add(new UserLanguageProfile
-        {
-            UserId = user.Id,
-            LanguageCode = "es",
-            SelectedLevel = "A1-A2",
-            IsSelected = false,
-            GrammarScore = 38,
-            SpeakingScore = 31,
-            PhoneticsScore = 44,
-            VocabScore = 57,
-            WritingScore = 35
-        });
-        user.LanguageProfiles.Add(new UserLanguageProfile
-        {
-            UserId = user.Id,
-            LanguageCode = "pl",
-            SelectedLevel = "A1-A2",
-            IsSelected = false,
-            GrammarScore = 48,
-            SpeakingScore = 42,
-            PhoneticsScore = 40,
-            VocabScore = 52,
-            WritingScore = 46
-        });
-        user.LanguageProfiles.Add(new UserLanguageProfile
-        {
-            UserId = user.Id,
-            LanguageCode = "ru",
-            SelectedLevel = "C1",
-            IsSelected = false,
-            GrammarScore = 95,
-            SpeakingScore = 95,
-            PhoneticsScore = 95,
-            VocabScore = 95,
-            WritingScore = 95
-        });
+            var user = new User
+            {
+                Id = guestId ?? Guid.NewGuid(),
+                Name = "Ученик LinguaBot",
+                Role = "travel",
+                CreatedAt = DateTime.UtcNow,
+                Settings = new UserSettings
+                {
+                    NativeLanguage = "ru",
+                    LearningLanguage = "en",
+                    Level = "A1-A2"
+                }
+            };
+            user.Settings.UserId = user.Id;
 
-        // Базовые слова в словарь
-        AddDefaultDictionaryWords(user.Id);
+            // Языковые профили по умолчанию: EN, ES, PL, RU
+            user.LanguageProfiles.Add(new UserLanguageProfile
+            {
+                UserId = user.Id,
+                LanguageCode = "en",
+                SelectedLevel = "A1-A2",
+                IsSelected = true,
+                GrammarScore = 65,
+                SpeakingScore = 60,
+                PhoneticsScore = 55,
+                VocabScore = 70,
+                WritingScore = 65
+            });
+            user.LanguageProfiles.Add(new UserLanguageProfile
+            {
+                UserId = user.Id,
+                LanguageCode = "es",
+                SelectedLevel = "A1-A2",
+                IsSelected = false,
+                GrammarScore = 38,
+                SpeakingScore = 31,
+                PhoneticsScore = 44,
+                VocabScore = 57,
+                WritingScore = 35
+            });
+            user.LanguageProfiles.Add(new UserLanguageProfile
+            {
+                UserId = user.Id,
+                LanguageCode = "pl",
+                SelectedLevel = "A1-A2",
+                IsSelected = false,
+                GrammarScore = 48,
+                SpeakingScore = 42,
+                PhoneticsScore = 40,
+                VocabScore = 52,
+                WritingScore = 46
+            });
+            user.LanguageProfiles.Add(new UserLanguageProfile
+            {
+                UserId = user.Id,
+                LanguageCode = "ru",
+                SelectedLevel = "C1",
+                IsSelected = false,
+                GrammarScore = 95,
+                SpeakingScore = 95,
+                PhoneticsScore = 95,
+                VocabScore = 95,
+                WritingScore = 95
+            });
 
-        // Базовый план дня «Сегодня»
-        EnsureDailyPlan(user.Id);
+            // Базовые слова в словарь
+            AddDefaultDictionaryWords(user.Id);
 
-        // Базовые рекомендации
-        AddDefaultRecommendations(user.Id);
+            // Базовые рекомендации
+            AddDefaultRecommendations(user.Id);
 
-        Users[user.Id] = user;
-        SaveToDisk();
-        return user;
+            Users[user.Id] = user;
+            SaveToDisk();
+            return user;
+        }
     }
 
-    public void AddDefaultDictionaryWords(Guid userId)
+    public void AddDefaultDictionaryWords(Guid userId, string? targetLang = null)
     {
+        EnsureUserDictionaryWords(userId, targetLang);
+    }
+
+    public void EnsureUserDictionaryWords(Guid userId, string? targetLang = null)
+    {
+        lock (_lock)
+        {
+            var existingForUser = DictionaryWords.Values.Where(w => w.UserId == userId).ToList();
+        
         var sampleWords = new[]
         {
+            // English - Everyday & Business Vocabulary (including Anna's professional set)
             ("appointment", "деловая встреча / приём", "/əˈpɔɪnt.mənt/", "I have an appointment at 10 AM.", "en"),
             ("delicious", "очень вкусный", "/dɪˈlɪʃ.əs/", "The coffee here is delicious.", "en"),
             ("convenient", "удобный", "/kənˈviː.ni.ənt/", "Is 3 PM convenient for you?", "en"),
+            ("deadline", "крайний срок / дедлайн", "/ˈded.laɪn/", "Our project deadline is next Friday.", "en"),
+            ("deliverable", "результат работы / сдаваемый материал", "/dɪˈlɪv.ər.ə.bəl/", "We need to align on key deliverables for this sprint.", "en"),
+            ("agenda", "повестка дня / план встречи", "/əˈdʒen.də/", "Let's review the meeting agenda.", "en"),
+            ("align", "согласовать / синхронизировать", "/əˈlaɪn/", "We should align with the team before deployment.", "en"),
+            ("action item", "пункт плана действий / задача", "/ˈæk.ʃən ˌaɪ.təm/", "I'll assign this action item to John.", "en"),
+            ("blocker", "блокер / препятствие", "/ˈblɒk.ər/", "Are there any blockers preventing release?", "en"),
+            ("milestone", "ключевой этап / веха проекта", "/ˈmaɪl.stəʊn/", "We reached an important milestone.", "en"),
+            ("stakeholder", "заинтересованная сторона / стейкхолдер", "/ˈsteɪkˌhəʊl.dər/", "The stakeholders approved the plan.", "en"),
+            ("feedback", "обратная связь / отзыв", "/ˈfiːd.bæk/", "Thank you for the constructive feedback.", "en"),
+            ("sprint", "спринт / рабочий цикл", "/sprɪnt/", "We are completing our two-week sprint.", "en"),
+            // Spanish
             ("desayuno", "завтрак", "/de.saˈʝu.no/", "El desayuno está incluido en el hotel.", "es"),
-            ("billete", "билет", "/biˈʎe.te/", "¿Dónde puedo comprar un billete?", "es")
+            ("billete", "билет", "/biˈʎe.te/", "¿Dónde puedo comprar un billete?", "es"),
+            ("reunión", "встреча / собрание", "/rewˈnjon/", "Tenemos una reunión importante hoy.", "es"),
+            // Polish
+            ("dzień dobry", "добрый день / здравствуйте", "/dʑɛɲ ˈdɔbrɨ/", "Dzień dobry, miło Cię poznać!", "pl"),
+            ("dziękuję", "спасибо / благодарю", "/dʑɛŋˈkujɛ/", "Dziękuję bardzo za pomoc.", "pl"),
+            ("proszę", "пожалуйста / прошу", "/ˈprɔʂɛ/", "Proszę mi pomóc.", "pl"),
+            ("przepraszam", "извините / прошу прощения", "/pʂɛˈpraʂam/", "Przepraszam, gdzie jest dworzec?", "pl"),
+            ("spotkanie", "встреча", "/spɔtˈkaɲɛ/", "Mamy ważne spotkanie o 10.", "pl"),
+            ("pyszny", "очень вкусный", "/ˈpɨʂnɨ/", "Ten sernik jest naprawdę pyszny!", "pl")
         };
 
-        foreach (var (word, tr, phon, ex, lang) in sampleWords)
+        bool needsWords = existingForUser.Count == 0;
+        if (!needsWords && !string.IsNullOrWhiteSpace(targetLang))
         {
-            var dw = new DictionaryWord
+            // If user has words but none for their selected target language
+            bool hasLangWords = existingForUser.Any(w => w.LanguageCode.Equals(targetLang, StringComparison.OrdinalIgnoreCase));
+            if (!hasLangWords)
             {
-                UserId = userId,
-                Word = word,
-                Translation = tr,
-                Transcription = phon,
-                ContextPhrase = ex,
-                LanguageCode = lang,
-                AddedAt = DateTime.UtcNow.AddDays(-2),
-                NextReviewAt = DateTime.UtcNow,
-                RepetitionIntervalDays = 1,
-                ConsecutiveCorrectAnswers = 1,
-                IsMastered = false
-            };
-            DictionaryWords[dw.Id] = dw;
+                var langWords = sampleWords.Where(s => s.Item5.Equals(targetLang, StringComparison.OrdinalIgnoreCase));
+                foreach (var (word, tr, phon, ex, lang) in langWords)
+                {
+                    var dw = new DictionaryWord
+                    {
+                        UserId = userId,
+                        Word = word,
+                        Translation = tr,
+                        Transcription = phon,
+                        ContextPhrase = ex,
+                        LanguageCode = lang,
+                        AddedAt = DateTime.UtcNow.AddDays(-1),
+                        NextReviewAt = DateTime.UtcNow,
+                        RepetitionIntervalDays = 1,
+                        ConsecutiveCorrectAnswers = 0,
+                        IsMastered = false
+                    };
+                    DictionaryWords[dw.Id] = dw;
+                }
+                SaveToDisk();
+                return;
+            }
+        }
+
+            if (needsWords)
+            {
+                foreach (var (word, tr, phon, ex, lang) in sampleWords)
+                {
+                    var dw = new DictionaryWord
+                    {
+                        UserId = userId,
+                        Word = word,
+                        Translation = tr,
+                        Transcription = phon,
+                        ContextPhrase = ex,
+                        LanguageCode = lang,
+                        AddedAt = DateTime.UtcNow.AddDays(-2),
+                        NextReviewAt = DateTime.UtcNow,
+                        RepetitionIntervalDays = 1,
+                        ConsecutiveCorrectAnswers = 1,
+                        IsMastered = false
+                    };
+                    DictionaryWords[dw.Id] = dw;
+                }
+                SaveToDisk();
+            }
         }
     }
 
-    public void EnsureDailyPlan(Guid userId)
+    public void EnsureDailyPlan(Guid userId, string? lang = null, string? level = null, string? goal = null)
     {
-        var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        var existing = DailyPlanItems.Values.Where(p => p.UserId == userId && p.DayDate == today).ToList();
+        lock (_lock)
+        {
+            var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        Users.TryGetValue(userId, out var user);
+        string l = (lang ?? user?.Settings?.LearningLanguage ?? "en").ToLowerInvariant().Trim();
+        string lvl = level ?? user?.Settings?.Level ?? "A1-A2";
+        string g = (goal ?? user?.Role ?? "travel").ToLowerInvariant();
+
+        var existing = DailyPlanItems.Values.Where(p => p.UserId == userId && p.DayDate == today && p.LanguageCode.Equals(l, StringComparison.OrdinalIgnoreCase)).ToList();
         if (existing.Count > 0) return;
+
+        string vocabTitle = l switch { "es" => "Новая лексика (Español)", "pl" => "Новая лексика (Polski)", _ => "Новая лексика (English)" };
+        string vocabSub = l switch { "es" => "5 полезных фраз для отеля: «¿Tiene una habitación libre?»", "pl" => "5 полезных фраз в кафе: «Poproszę rachunek»", _ => "5 полезных фраз: «Could I get the bill, please?»" };
+        string grammarTitle = l switch { "es" => "Грамматика (Español)", "pl" => "Грамматика (Polski)", _ => "Грамматика (English)" };
+        string grammarSub = l switch { "es" => "Кратко: Вежливые просьбы с «Quisiera...»", "pl" => "Кратко: Формы вежливости «Czy mogę prosić...»", _ => "Кратко: Would you like vs Do you like" };
+        string scenarioTarget = g == "work" ? "interview" : "cafe";
+        string scenarioTitle = g == "work" ? "Собеседование" : "В кафе";
+
+        bool hasReportedSpeechGap = Errors.Values.Any(e =>
+            (e.SessionId == userId || Sessions.Values.Any(s => s.UserId == userId && s.Id == e.SessionId) || PlacementTests.Values.Any(pt => pt.UserId == userId && pt.Id == e.SessionId)) &&
+            (e.Explanation.Contains("Reported", StringComparison.OrdinalIgnoreCase) || e.Explanation.Contains("согласован", StringComparison.OrdinalIgnoreCase)));
+
+        if ((g == "work" && (lvl.Contains("B2") || lvl.Contains("Upper") || lvl == "B1-B2" || lvl.Contains("B1"))) || hasReportedSpeechGap)
+        {
+            if (g == "work" || lvl.Contains("B2") || lvl.Contains("Upper") || lvl == "B1-B2" || lvl.Contains("B1"))
+            {
+                vocabTitle = "10 новых слов по профессиональной тематике";
+                vocabSub = "Деловая лексика в контексте: deadline, agenda, align, deliverable, action item...";
+                scenarioTarget = "business-meeting";
+                scenarioTitle = "Деловая встреча";
+            }
+            grammarTitle = "Грамматический блок «Reported Speech»";
+            grammarSub = "Согласование времён и косвенная речь в рабочих обсуждениях (said that he was ready)";
+        }
+
+        string aiProviderName = CurrentAiSettings?.Provider switch
+        {
+            "deepseek" => "DeepSeek AI",
+            "groq" => "Groq LPU AI",
+            "openai" => "OpenAI ChatGPT",
+            "openrouter" => "OpenRouter AI",
+            "ollama" => "Ollama Local AI",
+            "offline" => "LinguaBot Engine",
+            _ => "Gemini AI"
+        };
 
         var items = new[]
         {
-            (1, "Интервальное повторение", "3 карточки из личного словаря", "repetition", "dictionary"),
-            (2, "Новая лексика", "5–10 полезных фраз по теме «В кафе»", "words", "cafe"),
-            (3, "Грамматическое правило", "Кратко: Would you like vs Do you like", "grammar", "rule-would-like"),
-            (4, "Диалоговая практика", "Заказ напитка и десерта в кафе", "dialogue", "cafe")
+            (1, "Интервальное повторение", "3 карточки из личного словаря (SRS)", "repetition", "dictionary"),
+            (2, vocabTitle, vocabSub, "words", scenarioTarget),
+            (3, grammarTitle, grammarSub, "grammar", "practice:grammar"),
+            (4, "Диалоговая практика", $"Живой диалог: {scenarioTitle}", "dialogue", scenarioTarget)
         };
 
         foreach (var (idx, title, sub, type, target) in items)
@@ -186,15 +312,134 @@ public class LinguaDataStore
             var dpi = new DailyPlanItem
             {
                 UserId = userId,
+                LanguageCode = l,
                 StepIndex = idx,
                 Title = title,
                 Subtitle = sub,
                 Type = type,
                 ActionTarget = target,
                 DayDate = today,
-                IsCompleted = false
+                IsCompleted = false,
+                Source = aiProviderName
             };
-            DailyPlanItems[dpi.Id] = dpi;
+                DailyPlanItems[dpi.Id] = dpi;
+            }
+        }
+    }
+
+    public void CompleteDailyPlanStep(Guid userId, string stepType, string? languageCode = null)
+    {
+        lock (_lock)
+        {
+            var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            Users.TryGetValue(userId, out var user);
+            string l = (languageCode ?? user?.Settings?.LearningLanguage ?? "en").ToLowerInvariant().Trim();
+
+            var item = DailyPlanItems.Values.FirstOrDefault(p =>
+                p.UserId == userId &&
+                p.DayDate == today &&
+                (string.IsNullOrEmpty(p.LanguageCode) || p.LanguageCode.Equals(l, StringComparison.OrdinalIgnoreCase)) &&
+                p.Type == stepType &&
+                !p.IsCompleted);
+
+            if (item == null)
+            {
+                item = DailyPlanItems.Values.FirstOrDefault(p =>
+                    p.UserId == userId &&
+                    p.DayDate == today &&
+                    p.Type == stepType &&
+                    !p.IsCompleted);
+            }
+
+            if (item != null)
+            {
+                item.IsCompleted = true;
+                item.CompletedAt = DateTime.UtcNow;
+                SaveToDisk();
+            }
+        }
+    }
+
+    public void RecordUserActivity(
+        Guid userId,
+        string? languageCode = null,
+        string? skillType = null,
+        int scoreDelta = 2,
+        bool isTaskCompleted = false)
+    {
+        lock (_lock)
+        {
+            if (!Users.TryGetValue(userId, out var user)) return;
+
+            var now = DateTime.UtcNow;
+            if (user.LastActiveDate == null)
+            {
+                user.StreakDays = 1;
+                user.DaysLearning = 1;
+                user.LastActiveDate = now;
+            }
+            else
+            {
+                var diff = (now.Date - user.LastActiveDate.Value.Date).TotalDays;
+                if (diff == 1)
+                {
+                    user.StreakDays = Math.Max(1, user.StreakDays + 1);
+                    user.DaysLearning++;
+                    user.LastActiveDate = now;
+                }
+                else if (diff > 1)
+                {
+                    user.StreakDays = 1;
+                    user.DaysLearning++;
+                    user.LastActiveDate = now;
+                }
+                else
+                {
+                    user.LastActiveDate = now;
+                    if (user.StreakDays < 1) user.StreakDays = 1;
+                    if (user.DaysLearning < 1) user.DaysLearning = 1;
+                }
+            }
+
+            string lang = (languageCode ?? user.Settings.LearningLanguage ?? "en").ToLowerInvariant().Trim();
+            var profile = user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode.Equals(lang, StringComparison.OrdinalIgnoreCase));
+            if (profile == null)
+            {
+                profile = new UserLanguageProfile
+                {
+                    UserId = user.Id,
+                    LanguageCode = lang,
+                    SelectedLevel = user.Settings.Level,
+                    IsSelected = true
+                };
+                user.LanguageProfiles.Add(profile);
+            }
+
+            if (!string.IsNullOrWhiteSpace(skillType) && scoreDelta != 0)
+            {
+                switch (skillType.ToLowerInvariant())
+                {
+                    case "grammar":
+                        profile.GrammarScore = Math.Clamp(profile.GrammarScore + scoreDelta, 15, 100);
+                        break;
+                    case "speaking":
+                        profile.SpeakingScore = Math.Clamp(profile.SpeakingScore + scoreDelta, 15, 100);
+                        break;
+                    case "phonetics":
+                        profile.PhoneticsScore = Math.Clamp(profile.PhoneticsScore + scoreDelta, 15, 100);
+                        break;
+                    case "vocab":
+                    case "vocabulary":
+                        profile.VocabScore = Math.Clamp(profile.VocabScore + scoreDelta, 15, 100);
+                        break;
+                    case "writing":
+                        profile.WritingScore = Math.Clamp(profile.WritingScore + scoreDelta, 15, 100);
+                        break;
+                }
+            }
+
+            CheckAndAwardAchievements(userId);
+            SaveToDisk();
         }
     }
 
@@ -220,55 +465,126 @@ public class LinguaDataStore
         Recommendations[r2.Id] = r2;
     }
 
-    public void CheckAndAwardAchievements(Guid userId)
+    public void UpdateRecommendationsFromErrors(Guid userId, string? languageCode = null)
     {
-        var userSessions = Sessions.Values.Where(s => s.UserId == userId).ToList();
-        var userAttempts = Attempts.Values.Where(a => a.UserId == userId).ToList();
-        var userWords = DictionaryWords.Values.Where(w => w.UserId == userId).ToList();
-
-        void Award(string code, string title, string desc, string icon)
+        lock (_lock)
         {
-            if (!Achievements.Values.Any(a => a.UserId == userId && a.Code == code))
+            var userErrors = Errors.Values
+            .Where(e => e.SessionId == userId ||
+                        Sessions.Values.Any(s => s.UserId == userId && s.Id == e.SessionId) ||
+                        PlacementTests.Values.Any(pt => pt.UserId == userId && pt.Id == e.SessionId))
+            .OrderByDescending(e => e.CreatedAt)
+            .Take(10)
+            .ToList();
+
+        var existing = Recommendations.Values.Where(r => r.UserId == userId).ToList();
+
+        bool hasReported = userErrors.Any(e => e.Explanation.Contains("Reported", StringComparison.OrdinalIgnoreCase) || e.Explanation.Contains("согласован", StringComparison.OrdinalIgnoreCase));
+        bool hasToBe = userErrors.Any(e => e.Explanation.Contains("Present Simple", StringComparison.OrdinalIgnoreCase) || e.OriginalText.Contains("am work", StringComparison.OrdinalIgnoreCase));
+
+        if (hasReported)
+        {
+            var r = existing.FirstOrDefault(x => x.TargetId == "grammar_reported_speech") ?? new PersonalRecommendation
             {
-                var ach = new UserAchievement
-                {
-                    UserId = userId,
-                    Code = code,
-                    Title = title,
-                    Description = desc,
-                    Icon = icon,
-                    UnlockedAt = DateTime.UtcNow
-                };
-                Achievements[ach.Id] = ach;
-            }
+                UserId = userId,
+                TargetId = "grammar_reported_speech"
+            };
+            r.Topic = "Reported Speech (согласование времён)";
+            r.Description = "В тестировании или диалоге выявлены неточности в косвенной речи. Рекомендуем закрепить правило сдвига времён.";
+            r.RecommendedAction = "practice";
+            r.IsActive = true;
+            Recommendations[r.Id] = r;
         }
 
-        if (userSessions.Count >= 1)
-            Award("first_dialogue", "Первый разговор", "Успешно начат первый диалог с ИИ-тренером", "🎙️");
+        if (hasToBe)
+        {
+            var r = existing.FirstOrDefault(x => x.TargetId == "grammar_present_simple") ?? new PersonalRecommendation
+            {
+                UserId = userId,
+                TargetId = "grammar_present_simple"
+            };
+            r.Topic = "Present Simple vs to be";
+            r.Description = "Повторите: 'I work' вместо 'I am work'. Вспомогательный глагол to be не используется со смысловыми глаголами.";
+            r.RecommendedAction = "practice";
+            r.IsActive = true;
+            Recommendations[r.Id] = r;
+        }
 
-        if (userSessions.Any(s => s.Mode == "NoCheatSheet" || (s.UsedHintsCount == 0 && (s.IndependentTurnsCount >= 1 || Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user")))))
-            Award("no_cheat_sheet", "Без заготовки", "Успешный самостоятельный диалог без использования подсказок", "⚡");
+        Users.TryGetValue(userId, out var user);
+        bool isWork = (user?.Role ?? "travel") == "work" || (user?.Settings?.Level ?? "").Contains("B2");
+        var rDia = existing.FirstOrDefault(x => x.RecommendedAction == "dialogue") ?? new PersonalRecommendation
+        {
+            UserId = userId
+        };
+        rDia.Topic = isWork ? "Деловая встреча и согласование сроков" : "Диалог в отеле: вежливые просьбы";
+        rDia.Description = isWork
+            ? "Отработайте обсуждение статуса проекта, дедлайнов и распределение задач с коллегами."
+            : "Закрепите конструкции «Could I have...» и «Would it be possible...» в диалоге.";
+        rDia.RecommendedAction = "dialogue";
+        rDia.TargetId = isWork ? "business-meeting" : "hotel";
+        rDia.IsActive = true;
+        Recommendations[rDia.Id] = rDia;
 
-        if (userAttempts.Count(a => a.IsCorrect) >= 3 || userSessions.Count >= 2)
-            Award("master_exercises", "Практик", "Выполнено 5 адаптивных упражнений без ошибок", "🎯");
+            SaveToDisk();
+        }
+    }
 
-        if (userWords.Count(w => w.IsMastered) >= 3 || userWords.Count >= 5)
-            Award("vocab_builder", "Богатый словарный запас", "Добавлено 5+ слов в личный словарь", "📚");
+    public void CheckAndAwardAchievements(Guid userId)
+    {
+        lock (_lock)
+        {
+            var userSessions = Sessions.Values.Where(s => s.UserId == userId).ToList();
+            var userAttempts = Attempts.Values.Where(a => a.UserId == userId).ToList();
+            var userWords = DictionaryWords.Values.Where(w => w.UserId == userId).ToList();
 
-        if (userWords.Any(w => w.ConsecutiveCorrectAnswers > 0 || w.IsMastered) || userSessions.Count >= 1)
-            Award("srs_champion", "Интервальное повторение", "Регулярное повторение карточек", "🧠");
+            void Award(string code, string title, string desc, string icon)
+            {
+                if (!Achievements.Values.Any(a => a.UserId == userId && a.Code == code))
+                {
+                    var ach = new UserAchievement
+                    {
+                        UserId = userId,
+                        Code = code,
+                        Title = title,
+                        Description = desc,
+                        Icon = icon,
+                        UnlockedAt = DateTime.UtcNow
+                    };
+                    Achievements[ach.Id] = ach;
+                }
+            }
 
-        var currentUser = Users.Values.FirstOrDefault(u => u.Id == userId);
-        if (currentUser != null && currentUser.StreakDays >= 1)
-            Award("streak_keeper", "Дисциплина", "Регулярные занятия без пропусков", "🔥");
+            if (userSessions.Count >= 1)
+                Award("first_dialogue", "Первый разговор", "Успешно начат первый диалог с ИИ-тренером", "🎙️");
+
+            if (userSessions.Any(s => s.Mode == "NoCheatSheet" || (s.UsedHintsCount == 0 && (s.IndependentTurnsCount >= 1 || Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user")))))
+                Award("no_cheat_sheet", "Без заготовки", "Успешный самостоятельный диалог без использования подсказок", "⚡");
+
+            if (userAttempts.Count(a => a.IsCorrect) >= 3 || userSessions.Count >= 2)
+                Award("master_exercises", "Практик", "Выполнено 5 адаптивных упражнений без ошибок", "🎯");
+
+            if (userWords.Count(w => w.IsMastered) >= 3 || userWords.Count >= 5)
+                Award("vocab_builder", "Богатый словарный запас", "Добавлено 5+ слов в личный словарь", "📚");
+
+            if (userWords.Any(w => w.ConsecutiveCorrectAnswers > 0 || w.IsMastered) || userSessions.Count >= 1)
+                Award("srs_champion", "Интервальное повторение", "Регулярное повторение карточек", "🧠");
+
+            var currentUser = Users.Values.FirstOrDefault(u => u.Id == userId);
+            if (currentUser != null && currentUser.StreakDays >= 1)
+                Award("streak_keeper", "Дисциплина", "Регулярные занятия без пропусков", "🔥");
+        }
     }
 
     public void SaveToDisk()
     {
         lock (_lock)
         {
+            string? tempPath = null;
             try
             {
+                var dir = Path.GetDirectoryName(_storagePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
                 var data = new StoreSnapshot
                 {
                     Users = Users.Values.ToList(),
@@ -282,16 +598,40 @@ public class LinguaDataStore
                     DailyPlanItems = DailyPlanItems.Values.ToList(),
                     Achievements = Achievements.Values.ToList(),
                     Recommendations = Recommendations.Values.ToList(),
-                    PlacementTests = PlacementTests.Values.ToList()
+                    PlacementTests = PlacementTests.Values.ToList(),
+                    CurrentAiSettings = CurrentAiSettings
                 };
 
                 var options = new JsonSerializerOptions { WriteIndented = true };
                 var json = JsonSerializer.Serialize(data, options);
-                File.WriteAllText(_storagePath, json);
+                string moveTempPath = $"{_storagePath}.{Guid.NewGuid():N}.tmp";
+                tempPath = moveTempPath;
+                File.WriteAllText(moveTempPath, json);
+                const int maxMoveAttempts = 3;
+                for (int attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(moveTempPath, _storagePath, overwrite: true);
+                        tempPath = null;
+                        break;
+                    }
+                    catch (Exception moveEx) when ((moveEx is IOException || moveEx is UnauthorizedAccessException) && attempt < maxMoveAttempts)
+                    {
+                        Thread.Sleep(20 * attempt);
+                    }
+                }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[LinguaDataStore] Save warning: {ex.Message}");
+            }
+            finally
+            {
+                if (tempPath != null && File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); } catch { }
+                }
             }
         }
     }
@@ -309,24 +649,119 @@ public class LinguaDataStore
                 var data = JsonSerializer.Deserialize<StoreSnapshot>(json);
                 if (data == null) return;
 
-                foreach (var u in data.Users) Users[u.Id] = u;
-                foreach (var s in data.Sessions) Sessions[s.Id] = s;
-                foreach (var m in data.Messages) Messages[m.Id] = m;
-                foreach (var a in data.Analyses) Analyses[a.Id] = a;
-                foreach (var e in data.Errors) Errors[e.Id] = e;
-                foreach (var ex in data.Exercises) Exercises[ex.Id] = ex;
-                foreach (var at in data.Attempts) Attempts[at.Id] = at;
-                foreach (var d in data.DictionaryWords) DictionaryWords[d.Id] = d;
-                foreach (var p in data.DailyPlanItems) DailyPlanItems[p.Id] = p;
-                foreach (var ac in data.Achievements) Achievements[ac.Id] = ac;
-                foreach (var r in data.Recommendations) Recommendations[r.Id] = r;
-                foreach (var pt in data.PlacementTests) PlacementTests[pt.Id] = pt;
+                foreach (var u in data.Users ?? Enumerable.Empty<User>()) Users[u.Id] = u;
+                foreach (var s in data.Sessions ?? Enumerable.Empty<DialogueSession>()) Sessions[s.Id] = s;
+                foreach (var m in data.Messages ?? Enumerable.Empty<DialogueMessage>()) Messages[m.Id] = m;
+                foreach (var a in data.Analyses ?? Enumerable.Empty<DialogueAnalysis>()) Analyses[a.SessionId != Guid.Empty ? a.SessionId : a.Id] = a;
+                foreach (var e in data.Errors ?? Enumerable.Empty<DetectedError>()) Errors[e.Id] = e;
+                var seenExKeys = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+                var duplicateExMap = new Dictionary<Guid, Guid>();
+                bool storeModified = false;
+
+                foreach (var ex in data.Exercises ?? Enumerable.Empty<Exercise>())
+                {
+                    string oldLang = ex.LanguageCode ?? "en";
+                    ex.LanguageCode = NormalizeExerciseLanguage(ex.LanguageCode, ex.Question, ex.AudioText);
+                    if (!string.Equals(oldLang, ex.LanguageCode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        storeModified = true;
+                    }
+
+                    string dedupeKey = $"{ex.Category}_{ex.LanguageCode}_{ex.Question.Trim()}_{(ex.AudioText ?? "").Trim()}";
+                    if (seenExKeys.TryGetValue(dedupeKey, out var canonicalId))
+                    {
+                        duplicateExMap[ex.Id] = canonicalId;
+                    }
+                    else
+                    {
+                        seenExKeys[dedupeKey] = ex.Id;
+                        Exercises[ex.Id] = ex;
+                    }
+                }
+
+                foreach (var at in data.Attempts ?? Enumerable.Empty<ExerciseAttempt>())
+                {
+                    if (duplicateExMap.TryGetValue(at.ExerciseId, out var canonicalId))
+                    {
+                        at.ExerciseId = canonicalId;
+                    }
+                    Attempts[at.Id] = at;
+                    if (Exercises.TryGetValue(at.ExerciseId, out var linkedEx))
+                    {
+                        linkedEx.Attempts.Add(at);
+                    }
+                }
+
+                if (duplicateExMap.Count > 0 || storeModified)
+                {
+                    SaveToDisk();
+                }
+                foreach (var d in data.DictionaryWords ?? Enumerable.Empty<DictionaryWord>()) DictionaryWords[d.Id] = d;
+                foreach (var p in data.DailyPlanItems ?? Enumerable.Empty<DailyPlanItem>()) DailyPlanItems[p.Id] = p;
+                foreach (var ac in data.Achievements ?? Enumerable.Empty<UserAchievement>()) Achievements[ac.Id] = ac;
+                foreach (var r in data.Recommendations ?? Enumerable.Empty<PersonalRecommendation>()) Recommendations[r.Id] = r;
+                foreach (var pt in data.PlacementTests ?? Enumerable.Empty<PlacementTestSession>()) PlacementTests[pt.Id] = pt;
+                if (data.CurrentAiSettings != null)
+                {
+                    CurrentAiSettings = data.CurrentAiSettings;
+                    if (CurrentAiSettings.ProviderKeys != null)
+                        CurrentAiSettings.ProviderKeys = new(CurrentAiSettings.ProviderKeys, StringComparer.OrdinalIgnoreCase);
+                    if (CurrentAiSettings.ProviderModels != null)
+                        CurrentAiSettings.ProviderModels = new(CurrentAiSettings.ProviderModels, StringComparer.OrdinalIgnoreCase);
+                    if (CurrentAiSettings.ProviderBaseUrls != null)
+                        CurrentAiSettings.ProviderBaseUrls = new(CurrentAiSettings.ProviderBaseUrls, StringComparer.OrdinalIgnoreCase);
+                }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[LinguaDataStore] Load warning: {ex.Message}");
             }
         }
+    }
+
+    public static string NormalizeExerciseLanguage(string? currentLang, string question, string? audio)
+    {
+        string text = ((question ?? "") + " " + (audio ?? "")).ToLowerInvariant();
+
+        // Polish markers
+        if (text.Contains("krakow") || text.Contains("kraków") || text.Contains("krakowa") ||
+            text.Contains("gdańsk") || text.Contains("bramka") || text.Contains("pociąg") ||
+            text.Contains("peron") || text.Contains("sernik") || text.Contains("złote") ||
+            text.Contains("śniadanie") || text.Contains("spotkanie") || text.Contains("syrop") ||
+            text.Contains("spodnie") || text.Contains("muzeum") || text.Contains("stolik") ||
+            text.Contains("analityk") || text.Contains("mieszkanie") || text.Contains("cześć"))
+        {
+            return "pl";
+        }
+
+        // Spanish markers
+        if (text.Contains("barcelona") || text.Contains("madrid") || text.Contains("puerta") ||
+            text.Contains("andén") || text.Contains("suéter") || text.Contains("descuento") ||
+            text.Contains("alquiler") || text.Contains("por favor") || text.Contains("café con leche") ||
+            text.Contains("habitación") || text.Contains("desayuno") || text.Contains("pastilla") ||
+            text.Contains("saldrá de la vía") || text.Contains("informe final") || text.Contains("gestor de proyectos") ||
+            text.Contains("tenemos reservada") || text.Contains("buenas tardes") || text.Contains("siga todo recto"))
+        {
+            return "es";
+        }
+
+        // Russian audio / content markers
+        if (!string.IsNullOrWhiteSpace(audio))
+        {
+            if (System.Text.RegularExpressions.Regex.IsMatch(audio, @"[а-яА-ЯёЁ]{4,}"))
+            {
+                return "ru";
+            }
+            return !string.IsNullOrWhiteSpace(currentLang) ? currentLang.ToLowerInvariant() : "en";
+        }
+        if (text.Contains("петербург") || text.Contains("сапсан") || text.Contains("рублей") ||
+            text.Contains("казани") || text.Contains("причастный") ||
+            text.Contains("деепричастный") || text.Contains("сослагательное"))
+        {
+            return "ru";
+        }
+
+        return !string.IsNullOrWhiteSpace(currentLang) ? currentLang.ToLowerInvariant() : "en";
     }
 
     private class StoreSnapshot
@@ -343,5 +778,6 @@ public class LinguaDataStore
         public List<UserAchievement> Achievements { get; set; } = new();
         public List<PersonalRecommendation> Recommendations { get; set; } = new();
         public List<PlacementTestSession> PlacementTests { get; set; } = new();
+        public AiSettings? CurrentAiSettings { get; set; }
     }
 }

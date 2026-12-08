@@ -104,6 +104,19 @@ public static class OnboardingEndpoints
                 profile.LastTestedAt = DateTime.UtcNow;
             }
 
+            // Автоматическая регенерация плана дня под выявленный уровень
+            string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string lang = user.Settings.LearningLanguage;
+            var oldPlans = store.DailyPlanItems.Values
+                .Where(p => p.UserId == user.Id && p.DayDate == today && (string.IsNullOrEmpty(p.LanguageCode) || p.LanguageCode.Equals(lang, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            foreach (var op in oldPlans)
+            {
+                store.DailyPlanItems.TryRemove(op.Id, out _);
+            }
+            store.EnsureDailyPlan(user.Id, lang, calculatedLevel, user.Role);
+            store.UpdateRecommendationsFromErrors(user.Id, lang);
+
             store.SaveToDisk();
 
             return Results.Ok(new

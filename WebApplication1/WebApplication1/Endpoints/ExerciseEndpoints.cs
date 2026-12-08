@@ -1,5 +1,3 @@
-using LinguaBot.Models;
-using LinguaBot.Models.Exercises;
 using LinguaBot.Services;
 
 namespace LinguaBot.Endpoints;
@@ -11,9 +9,22 @@ public static class ExerciseEndpoints
         // Получение адаптивных упражнений для сессии
         app.MapGet("/api/dialogues/{sessionId:guid}/exercises", async (
             Guid sessionId,
+            HttpContext ctx,
+            LinguaDataStore store,
             ExerciseGeneratorService generator,
             CancellationToken ct) =>
         {
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var session) ||
+                (session.UserId != Guid.Empty && session.UserId != user.Id))
+            {
+                return Results.NotFound(new
+                {
+                    error = "session_not_found",
+                    message = "Сессия диалога не найдена."
+                });
+            }
+
             var exercises = await generator.GenerateAsync(sessionId, ct);
             return Results.Ok(exercises);
         });
@@ -24,68 +35,74 @@ public static class ExerciseEndpoints
             Guid exerciseId,
             SubmitExerciseAttemptRequest req,
             HttpContext ctx,
-            LinguaDataStore store) =>
+            LinguaDataStore store,
+            ExerciseEvaluationService evaluator) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Answer))
+            if (req == null || string.IsNullOrWhiteSpace(req.Answer))
             {
-                return Results.BadRequest(new { message = "Ответ не может быть пустым." });
-            }
-
-            if (!store.Exercises.TryGetValue(exerciseId, out var exercise))
-            {
-                return Results.NotFound(new { message = "Упражнение не найдено." });
+                return Results.BadRequest(new
+                {
+                    error = "invalid_answer",
+                    message = "Ответ не может быть пустым."
+                });
             }
 
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            var result = evaluator.EvaluateAndRecordAttempt(
+                sessionId,
+                exerciseId,
+                user.Id,
+                req.Answer,
+                req.UsedHint ?? false);
 
-            string normUser = Normalize(req.Answer);
-            string normCorrect = Normalize(exercise.CorrectAnswer);
-
-            bool isCorrect = string.Equals(normUser, normCorrect, StringComparison.OrdinalIgnoreCase) ||
-                             normCorrect.Contains(normUser, StringComparison.OrdinalIgnoreCase) && normUser.Length > 3;
-
-            var attempt = new ExerciseAttempt
+            return result.Status switch
             {
-                ExerciseId = exercise.Id,
-                UserId = user.Id,
-                UserAnswer = req.Answer.Trim(),
-                IsCorrect = isCorrect,
-                AttemptedAt = DateTime.UtcNow
+                AttemptEvaluationStatus.BadRequest => Results.BadRequest(new
+                {
+                    error = result.ErrorCode ?? "invalid_request",
+                    message = result.ErrorMessage ?? "Некорректный запрос."
+                }),
+                AttemptEvaluationStatus.NotFound => Results.NotFound(new
+                {
+                    error = result.ErrorCode ?? "not_found",
+                    message = result.ErrorMessage ?? "Ресурс не найден."
+                }),
+                _ => Results.Ok(result.Response)
             };
-
-            store.Attempts[attempt.Id] = attempt;
-            exercise.Attempts.Add(attempt);
-
-            int count = store.Attempts.Values.Count(a => a.ExerciseId == exercise.Id);
-
-            store.CheckAndAwardAchievements(user.Id);
-            store.SaveToDisk();
-
-            return Results.Ok(new ExerciseAttemptResponse
-            {
-                Id = attempt.Id,
-                IsCorrect = isCorrect,
-                AttemptsCount = count,
-                CanRetry = !isCorrect,
-                Feedback = isCorrect
-                    ? $"Отлично! {exercise.Explanation}"
-                    : $"Ответ не совсем точный. Подсказка: {exercise.Explanation}",
-                AttemptedAt = attempt.AttemptedAt
-            });
         });
 
-        // Каталог практических упражнений по категориям (Grammar, Vocabulary, Listening, Offline)
-        app.MapGet("/api/exercises/practice", (string? category, string? level, ExerciseGeneratorService generator) =>
+        // Персонализированная выдача адаптивных упражнений (с живой ИИ-генерацией при наличии ключа)
+        app.MapGet("/api/exercises/practice", async (
+            string? category,
+            string? level,
+            string? language,
+            bool? refresh,
+            HttpContext ctx,
+            LinguaDataStore store,
+            AdaptivePracticeService adaptivePractice,
+            IAiProviderService aiProvider,
+            CancellationToken ct) =>
         {
-            var result = generator.GetPracticeExercises(category, level);
+            var validation = adaptivePractice.ValidateQuery(category, level, language);
+            if (!validation.IsValid || validation.Query == null)
+            {
+                return Results.BadRequest(new
+                {
+                    error = validation.ErrorCode ?? "invalid_query",
+                    message = validation.ErrorMessage ?? "Некорректные параметры фильтра."
+                });
+            }
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            var result = await adaptivePractice.GetPracticeExercisesAsync(
+                user.Id,
+                validation.Query,
+                aiProvider,
+                refresh ?? false,
+                ct);
             return Results.Ok(result);
         });
     }
-
-    private static string Normalize(string val)
-    {
-        return string.Join(" ", (val ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Trim();
-    }
 }
 
-public record SubmitExerciseAttemptRequest(string Answer);
+public record SubmitExerciseAttemptRequest(string? Answer, bool? UsedHint = null);

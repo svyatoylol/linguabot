@@ -54,20 +54,22 @@ public static class AuthEndpoints
             });
         });
 
-        // Вход по Email и паролю
+        // Вход по имени пользователя или Email и паролю
         app.MapPost("/api/auth/login", (LoginRequest req, HttpContext ctx, LinguaDataStore store) =>
         {
             if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
             {
-                return Results.BadRequest(new { error = "Укажите Email и пароль." });
+                return Results.BadRequest(new { error = "Укажите имя пользователя или Email и пароль." });
             }
 
-            var email = req.Email.Trim().ToLowerInvariant();
-            var user = store.Users.Values.FirstOrDefault(u => (u.Email ?? "").Equals(email, StringComparison.OrdinalIgnoreCase));
+            var identifier = req.Email.Trim();
+            var user = store.Users.Values.FirstOrDefault(u =>
+                (!string.IsNullOrWhiteSpace(u.Email) && u.Email.Equals(identifier, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(u.Name) && u.Name.Equals(identifier, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(u.PasswordHash)));
 
             if (user == null)
             {
-                return Results.BadRequest(new { error = "Пользователь с таким Email не найден. Зарегистрируйтесь на вкладке «Регистрация»." });
+                return Results.BadRequest(new { error = "Пользователь не найден. Проверьте логин/Email или зарегистрируйтесь на вкладке «Регистрация»." });
             }
 
             if (string.IsNullOrEmpty(user.PasswordHash))
@@ -129,7 +131,7 @@ public static class AuthEndpoints
                 _ => $"{char.ToUpper(providerCode[0])}{providerCode[1..]} User"
             };
 
-            if (string.IsNullOrEmpty(user.Name) || user.Name == "Гость" || user.Name.EndsWith("User"))
+            if (string.IsNullOrEmpty(user.Name) || user.Name == "Гость" || user.Name == "Ученик LinguaBot" || user.Name.EndsWith("User"))
             {
                 user.Name = defaultName;
             }
@@ -169,9 +171,9 @@ public static class AuthEndpoints
 
             var user = GetOrCreateCurrentUser(ctx, store);
             user.Phone = req.Phone.Trim();
-            if (string.IsNullOrEmpty(user.Name) || user.Name == "Гость")
+            if (string.IsNullOrEmpty(user.Name) || user.Name == "Гость" || user.Name == "Ученик LinguaBot")
             {
-                user.Name = $"Пользователь {req.Phone[^4..]}";
+                user.Name = $"Пользователь {req.Phone[^Math.Min(4, req.Phone.Length)..]}";
             }
 
             store.Users[user.Id] = user;
@@ -244,7 +246,13 @@ public static class AuthEndpoints
             remindersEnabled = user.RemindersEnabled,
             remindersTime = user.RemindersTime,
             streakDays = user.StreakDays,
-            daysLearning = user.DaysLearning
+            daysLearning = user.DaysLearning,
+            settings = new
+            {
+                learningLanguage = user.Settings.LearningLanguage,
+                nativeLanguage = user.Settings.NativeLanguage,
+                level = user.Settings.Level
+            }
         };
     }
 }

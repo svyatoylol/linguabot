@@ -11,11 +11,17 @@ public static class DictionaryEndpoints
         app.MapGet("/api/dictionary", (string? language, HttpContext ctx, LinguaDataStore store) =>
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            bool allLanguages = string.Equals(language, "all", StringComparison.OrdinalIgnoreCase);
+            string targetLang = !string.IsNullOrWhiteSpace(language) && !allLanguages
+                ? language.ToLowerInvariant().Trim()
+                : user.Settings.LearningLanguage.ToLowerInvariant().Trim();
+
+            store.EnsureUserDictionaryWords(user.Id, targetLang);
             var query = store.DictionaryWords.Values.Where(w => w.UserId == user.Id);
 
-            if (!string.IsNullOrWhiteSpace(language))
+            if (!allLanguages)
             {
-                query = query.Where(w => w.LanguageCode.Equals(language, StringComparison.OrdinalIgnoreCase));
+                query = query.Where(w => w.LanguageCode.Equals(targetLang, StringComparison.OrdinalIgnoreCase));
             }
 
             var words = query.OrderByDescending(w => w.AddedAt).Select(w => new
@@ -34,6 +40,7 @@ public static class DictionaryEndpoints
 
             return Results.Ok(new
             {
+                language = allLanguages ? "all" : targetLang,
                 totalWords = words.Count,
                 masteredWords = words.Count(w => w.IsMastered),
                 dueCount = words.Count(w => w.isDueForReview),
@@ -63,6 +70,8 @@ public static class DictionaryEndpoints
             {
                 existing.Translation = req.Translation.Trim();
                 if (!string.IsNullOrWhiteSpace(req.ContextPhrase)) existing.ContextPhrase = req.ContextPhrase.Trim();
+                store.RecordUserActivity(user.Id, lang, "vocab", 2, isTaskCompleted: true);
+                store.CompleteDailyPlanStep(user.Id, "words", lang);
                 store.SaveToDisk();
                 return Results.Ok(new { message = "Слово обновлено в словаре.", word = existing });
             }
@@ -85,6 +94,8 @@ public static class DictionaryEndpoints
             store.DictionaryWords[newWord.Id] = newWord;
             user.DictionaryWords.Add(newWord);
 
+            store.RecordUserActivity(user.Id, lang, "vocab", 2, isTaskCompleted: true);
+            store.CompleteDailyPlanStep(user.Id, "words", lang);
             store.CheckAndAwardAchievements(user.Id);
             store.SaveToDisk();
 
@@ -92,13 +103,14 @@ public static class DictionaryEndpoints
         });
 
         // 3. Отправка результата интервального повторения карточки (SRS)
-        app.MapPost("/api/dictionary/{id:guid}/review", (Guid id, WordReviewRequest req, LinguaDataStore store) =>
+        app.MapPost("/api/dictionary/{id:guid}/review", (Guid id, WordReviewRequest req, HttpContext ctx, LinguaDataStore store) =>
         {
             if (!store.DictionaryWords.TryGetValue(id, out var word))
             {
                 return Results.NotFound(new { error = "Слово не найдено в словаре." });
             }
 
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             string result = (req.Result ?? "remembered").ToLowerInvariant();
             if (result == "remembered" || result == "know")
             {
@@ -120,6 +132,8 @@ public static class DictionaryEndpoints
                 }
 
                 word.NextReviewAt = DateTime.UtcNow.AddDays(word.RepetitionIntervalDays);
+                store.RecordUserActivity(user.Id, word.LanguageCode, "vocab", 2, isTaskCompleted: true);
+                store.CompleteDailyPlanStep(user.Id, "repetition", word.LanguageCode);
             }
             else
             {
@@ -128,6 +142,7 @@ public static class DictionaryEndpoints
                 word.RepetitionIntervalDays = 1;
                 word.IsMastered = false;
                 word.NextReviewAt = DateTime.UtcNow.AddHours(4);
+                store.RecordUserActivity(user.Id, word.LanguageCode, "vocab", 1, isTaskCompleted: false);
             }
 
             store.SaveToDisk();
@@ -142,104 +157,45 @@ public static class DictionaryEndpoints
             });
         });
 
-        // 4. Внешний переводчик и поиск по словарю (FreeDictionary / MyMemory / AI fallback)
-        app.MapPost("/api/dictionary/translate", async (TranslateRequest req, HttpClient http) =>
+        // 4. Удаление слова из личного словаря
+        app.MapDelete("/api/dictionary/{id:guid}", (Guid id, HttpContext ctx, LinguaDataStore store) =>
+        {
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.DictionaryWords.TryGetValue(id, out var word) || word.UserId != user.Id)
+            {
+                return Results.NotFound(new { error = "Слово не найдено в словаре." });
+            }
+
+            store.DictionaryWords.TryRemove(id, out _);
+            user.DictionaryWords.Remove(word);
+            store.SaveToDisk();
+
+            return Results.Ok(new { message = $"Слово «{word.Word}» удалено из словаря.", id });
+        });
+
+        // 5. Внешний переводчик и поиск по словарю (Gemini AI + Fallback)
+        app.MapPost("/api/dictionary/translate", async (TranslateRequest req, HttpContext ctx, LinguaDataStore store, GeminiService gemini, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(req.Text))
             {
                 return Results.BadRequest(new { error = "Введите слово для перевода." });
             }
 
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             string text = req.Text.Trim();
-            string from = req.FromLang ?? "en";
+            string from = req.FromLang ?? user.Settings.LearningLanguage ?? "en";
             string to = req.ToLang ?? "ru";
 
-            var lookupResult = LookupBuiltinDictionary(text, from, to);
-            if (lookupResult != null)
-            {
-                return Results.Ok(lookupResult);
-            }
+            var result = await gemini.TranslateAndExplainWordAsync(text, from, to, null, user, ct);
 
-            // Попытка онлайн-запроса через публичный MyMemory API с таймаутом
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                string url = $"https://api.mymemory.translated.net/get?q={Uri.EscapeDataString(text)}&langpair={from}|{to}";
-                var resp = await http.GetFromJsonAsync<MyMemoryResponse>(url, cts.Token);
-                if (resp?.responseData?.translatedText != null)
-                {
-                    return Results.Ok(new
-                    {
-                        word = text,
-                        translation = resp.responseData.translatedText,
-                        transcription = $"/{text.ToLowerInvariant()}/",
-                        contextPhrase = $"I noticed '{text}' during our conversation."
-                    });
-                }
-            }
-            catch { }
-
-            // Базовый перевод по умолчанию
             return Results.Ok(new
             {
-                word = text,
-                translation = $"{text} (перевод)",
-                transcription = $"/{text.ToLowerInvariant()}/",
-                contextPhrase = $"Could you please explain '{text}'?"
+                word = result.word,
+                translation = result.translation,
+                transcription = result.transcription,
+                contextPhrase = result.context
             });
         });
-    }
-
-    private static object? LookupBuiltinDictionary(string text, string from, string to)
-    {
-        var dict = new Dictionary<string, (string tr, string phon, string ex)>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["appointment"] = ("деловая встреча / приём", "/əˈpɔɪnt.mənt/", "I have an appointment with my dentist."),
-            ["schedule"] = ("график / расписание", "/ˈskedʒ.uːl/", "Let's check our schedule for next week."),
-            ["recommend"] = ("рекомендовать / советовать", "/ˌrek.əˈmend/", "Which coffee do you recommend?"),
-            ["delicious"] = ("очень вкусный", "/dɪˈlɪʃ.əs/", "This croissant is really delicious!"),
-            ["convenient"] = ("удобный / подходящий", "/kənˈviː.ni.ənt/", "Is Monday convenient for our meeting?"),
-            ["reservation"] = ("бронирование", "/ˌrez.əˈveɪ.ʃən/", "I'd like to confirm my hotel reservation."),
-            ["departure"] = ("отправление", "/dɪˈpɑːr.tʃər/", "The departure time is scheduled for 10:15."),
-            ["destination"] = ("пункт назначения", "/ˌdes.tɪˈneɪ.ʃən/", "What is your final travel destination?"),
-            ["experience"] = ("опыт / впечатление", "/ɪkˈspɪə.ri.əns/", "I have three years of experience in data analysis."),
-            ["available"] = ("доступный / в наличии", "/əˈveɪ.lə.bəl/", "Is this jacket available in size medium?"),
-            // Polish common phrases and words
-            ["dzień dobry"] = ("добрый день / здравствуйте", "/dʑɛɲ ˈdɔbrɨ/", "Dzień dobry, poproszę jedną kawę."),
-            ["dziękuję"] = ("спасибо / благодарю", "/dʑɛŋˈkujɛ/", "Dziękuję bardzo za pomoc!"),
-            ["proszę"] = ("пожалуйста / прошу", "/ˈprɔ.ʂɛ/", "Proszę menu i rachunek."),
-            ["kawa"] = ("кофе", "/ˈka.va/", "Czy macie kawę z mlekiem owsianym?"),
-            ["herbata"] = ("чай", "/xɛrˈba.ta/", "Gorąca herbata z cytryną i miodem."),
-            ["rachunek"] = ("счёт", "/raˈxu.nɛk/", "Czy mogę prosić o rachunek?"),
-            ["rezerwacja"] = ("бронь / бронирование", "/rɛ.zɛrˈvat͡s.ja/", "Mam rezerwację pokoju na dzisiaj."),
-            ["bilet"] = ("билет", "/ˈbi.lɛt/", "Poproszę jeden bilet do centrum."),
-            ["stacja"] = ("станция / вокзал", "/ˈstat͡s.ja/", "Gdzie znajduje się najbliższa stacja metra?"),
-            ["pokój"] = ("комната / гостиничный номер", "/ˈpɔ.kuj/", "Chciałbym zarezerwować pokój dwuosobowy."),
-            ["spotkanie"] = ("встреча", "/spɔtˈka.ɲɛ/", "Nasze spotkanie projektowe zaczyna się o 14:00."),
-            ["do widzenia"] = ("до свидания", "/dɔ viˈdzɛ.ɲa/", "Dziękuję za miłą rozmowę i do widzenia!")
-        };
-
-        if (dict.TryGetValue(text, out var val))
-        {
-            return new
-            {
-                word = text,
-                translation = val.tr,
-                transcription = val.phon,
-                contextPhrase = val.ex
-            };
-        }
-
-        return null;
-    }
-
-    private class MyMemoryResponse
-    {
-        public ResponseData? responseData { get; set; }
-    }
-    private class ResponseData
-    {
-        public string? translatedText { get; set; }
     }
 }
 

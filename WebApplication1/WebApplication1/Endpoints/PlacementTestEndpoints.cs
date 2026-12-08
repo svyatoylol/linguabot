@@ -11,7 +11,7 @@ public static class PlacementTestEndpoints
         // ==========================================
         // 1. CREATE OR RESUME PLACEMENT TEST
         // ==========================================
-        app.MapPost("/api/placement-tests", async (
+        var createTestHandler = async (
             CreatePlacementTestRequest? request,
             HttpContext context,
             LinguaDataStore store,
@@ -24,15 +24,35 @@ public static class PlacementTestEndpoints
                 ? request.LanguageCode.Trim().ToLowerInvariant()
                 : user.Settings.LearningLanguage;
 
-            // Возвращаем незавершённый тест, если он уже запущен
-            var existingTest = store.PlacementTests.Values
-                .Where(t => t.UserId == user.Id && t.Status == "InProgress")
-                .OrderByDescending(t => t.StartedAt)
-                .FirstOrDefault();
-
-            if (existingTest != null && existingTest.Questions.Count > 0)
+            UserLanguageProfile? profile;
+            lock (store.SyncRoot)
             {
-                return Results.Ok(BuildTestResponse(existingTest));
+                profile = user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == lang);
+                if (profile == null)
+                {
+                    profile = new UserLanguageProfile
+                    {
+                        UserId = user.Id,
+                        LanguageCode = lang,
+                        SelectedLevel = user.Settings.Level,
+                        CurrentLevel = user.Settings.Level
+                    };
+                    user.LanguageProfiles.Add(profile);
+                }
+            }
+
+            // Возвращаем незавершённый тест именно для этого языка, если не запрошен принудительный старт
+            if (request?.ForceNew != true)
+            {
+                var existingTest = store.PlacementTests.Values
+                    .Where(t => t.UserId == user.Id && t.LanguageProfileId == profile.Id && t.Status == "InProgress")
+                    .OrderByDescending(t => t.StartedAt)
+                    .FirstOrDefault();
+
+                if (existingTest != null && existingTest.Questions.Count > 0 && existingTest.Answers.Count < existingTest.TotalQuestions)
+                {
+                    return Results.Ok(BuildTestResponse(existingTest));
+                }
             }
 
             var generatedQuestions = await generator.GenerateAsync(lang, user.Settings.Level, cancellationToken);
@@ -55,13 +75,10 @@ public static class PlacementTestEndpoints
                 }).ToList();
             }
 
-            var profile = user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == lang)
-                ?? user.LanguageProfiles.FirstOrDefault();
-
             var test = new PlacementTestSession
             {
                 UserId = user.Id,
-                LanguageProfileId = profile?.Id ?? Guid.NewGuid(),
+                LanguageProfileId = profile.Id,
                 Status = "InProgress",
                 TotalQuestions = generatedQuestions.Count,
                 CorrectAnswers = 0,
@@ -89,12 +106,15 @@ public static class PlacementTestEndpoints
             store.SaveToDisk();
 
             return Results.Ok(BuildTestResponse(test));
-        });
+        };
+
+        app.MapPost("/api/placement-tests", createTestHandler);
+        app.MapPost("/api/placement-test", createTestHandler);
 
         // ==========================================
         // 2. GET TEST STATUS / RESUME
         // ==========================================
-        app.MapGet("/api/placement-tests/{testId:guid}", (
+        var getTestHandler = (
             Guid testId,
             HttpContext context,
             LinguaDataStore store) =>
@@ -105,12 +125,15 @@ public static class PlacementTestEndpoints
             }
 
             return Results.Ok(BuildTestResponse(test));
-        });
+        };
+
+        app.MapGet("/api/placement-tests/{testId:guid}", getTestHandler);
+        app.MapGet("/api/placement-test/{testId:guid}", getTestHandler);
 
         // ==========================================
         // 3. SUBMIT ANSWER
         // ==========================================
-        app.MapPost("/api/placement-tests/{testId:guid}/answers", (
+        var submitAnswerHandler = (
             Guid testId,
             SubmitPlacementAnswerRequest request,
             HttpContext context,
@@ -165,12 +188,15 @@ public static class PlacementTestEndpoints
                 totalQuestions = test.TotalQuestions,
                 isComplete = answeredCount >= test.TotalQuestions
             });
-        });
+        };
+
+        app.MapPost("/api/placement-tests/{testId:guid}/answers", submitAnswerHandler);
+        app.MapPost("/api/placement-test/{testId:guid}/answers", submitAnswerHandler);
 
         // ==========================================
-        // 4. FINISH TEST & CALCULATE CEFR LEVEL
+        // 4. FINISH TEST & CALCULATE CEFR LEVEL & REGENERATE PLAN
         // ==========================================
-        app.MapPost("/api/placement-tests/{testId:guid}/finish", (
+        var finishTestHandler = (
             Guid testId,
             HttpContext context,
             LinguaDataStore store) =>
@@ -210,53 +236,138 @@ public static class PlacementTestEndpoints
             int advancedCorrect = test.Answers.Count(a => a.IsCorrect && advancedQuestions.Contains(a.PlacementTestQuestionId));
 
             string resultLevel;
+            string levelTitle;
             if (basicCorrect < 3)
             {
                 resultLevel = "A1-A2";
+                levelTitle = "Beginner (A1-A2)";
             }
             else if (intermediateCorrect < 3)
             {
                 resultLevel = "B1-B2";
+                levelTitle = "Intermediate (B1-B2)";
             }
             else if (advancedCorrect >= 2)
             {
                 resultLevel = "C1";
+                levelTitle = "Advanced (C1)";
             }
             else
             {
-                resultLevel = "B1-B2";
+                resultLevel = "B2";
+                levelTitle = "Upper-Intermediate (B2)";
             }
 
             test.ResultLevel = resultLevel;
             test.Status = "Completed";
             test.FinishedAt = DateTime.UtcNow;
 
-            // Обновляем текущий уровень пользователя и его профиль
-            user.Settings.Level = resultLevel;
-            var profile = user.LanguageProfiles.FirstOrDefault(p => p.Id == test.LanguageProfileId)
-                ?? user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == user.Settings.LearningLanguage);
-
-            if (profile != null)
+            // Записываем пробелы входного тестирования в хранилище ошибок для точечных рекомендаций и плана
+            string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string lang = user.Settings.LearningLanguage;
+            lock (store.SyncRoot)
             {
-                profile.CurrentLevel = resultLevel;
-                profile.SelectedLevel = resultLevel;
-                profile.IsPlacementCompleted = true;
-                profile.LastTestedAt = DateTime.UtcNow;
-                if (resultLevel == "C1") { profile.GrammarScore = 88; profile.SpeakingScore = 82; profile.VocabScore = 90; }
-                else if (resultLevel == "B1-B2") { profile.GrammarScore = 70; profile.SpeakingScore = 65; profile.VocabScore = 72; }
-                else { profile.GrammarScore = 45; profile.SpeakingScore = 40; profile.VocabScore = 48; }
+                var incorrectAnswers = test.Answers.Where(a => !a.IsCorrect).ToList();
+                foreach (var inc in incorrectAnswers)
+                {
+                    var q = test.Questions.FirstOrDefault(qu => qu.Id == inc.PlacementTestQuestionId);
+                    if (q != null && !store.Errors.Values.Any(e =>
+                            e.SessionId == test.Id &&
+                            string.Equals(e.CorrectedText, q.CorrectAnswer, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(e.Explanation, q.Explanation, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var err = new DetectedError
+                        {
+                            SessionId = test.Id,
+                            OriginalText = inc.UserAnswer,
+                            CorrectedText = q.CorrectAnswer,
+                            Explanation = q.Explanation,
+                            Category = q.Skill ?? "Grammar",
+                            Severity = 2,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        store.Errors[err.Id] = err;
+                    }
+                }
+
+                // Обновляем текущий уровень пользователя и его профиль
+                user.Settings.Level = resultLevel;
+                var profile = user.LanguageProfiles.FirstOrDefault(p => p.Id == test.LanguageProfileId)
+                    ?? user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == user.Settings.LearningLanguage);
+
+                if (profile != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(profile.LanguageCode))
+                    {
+                        lang = profile.LanguageCode;
+                    }
+                    profile.CurrentLevel = resultLevel;
+                    profile.SelectedLevel = resultLevel;
+                    profile.IsPlacementCompleted = true;
+                    profile.LastTestedAt = DateTime.UtcNow;
+                    if (resultLevel == "C1") { profile.GrammarScore = 88; profile.SpeakingScore = 82; profile.VocabScore = 90; }
+                    else if (resultLevel == "B2") { profile.GrammarScore = 78; profile.SpeakingScore = 74; profile.VocabScore = 80; }
+                    else if (resultLevel == "B1-B2" || resultLevel == "B1") { profile.GrammarScore = 72; profile.SpeakingScore = 68; profile.VocabScore = 75; }
+                    else { profile.GrammarScore = 45; profile.SpeakingScore = 40; profile.VocabScore = 48; }
+                }
+
+                // Плавная автоматическая регенерация плана дня под обновлённый уровень
+                var oldPlans = store.DailyPlanItems.Values
+                    .Where(p => p.UserId == user.Id && p.DayDate == today && (string.IsNullOrEmpty(p.LanguageCode) || p.LanguageCode.Equals(lang, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                foreach (var op in oldPlans)
+                {
+                    store.DailyPlanItems.TryRemove(op.Id, out _);
+                }
+
+                store.EnsureDailyPlan(user.Id, lang, resultLevel, user.Role);
+                store.UpdateRecommendationsFromErrors(user.Id, lang);
             }
+
+            var newDailyPlans = store.DailyPlanItems.Values
+                .Where(p => p.UserId == user.Id && p.DayDate == today && (string.IsNullOrEmpty(p.LanguageCode) || p.LanguageCode.Equals(lang, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(p => p.StepIndex)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.StepIndex,
+                    p.Title,
+                    p.Subtitle,
+                    p.Type,
+                    p.ActionTarget
+                })
+                .ToList();
 
             store.CheckAndAwardAchievements(user.Id);
             store.SaveToDisk();
 
-            return Results.Ok(BuildResultResponse(test, user, basicCorrect, intermediateCorrect, advancedCorrect));
-        });
+            return Results.Ok(new
+            {
+                test.Id,
+                test.Status,
+                LanguageCode = lang,
+                ResultLevel = resultLevel,
+                LevelTitle = levelTitle,
+                TotalQuestions = test.TotalQuestions,
+                CorrectAnswers = test.CorrectAnswers,
+                BasicCorrect = basicCorrect,
+                IntermediateCorrect = intermediateCorrect,
+                AdvancedCorrect = advancedCorrect,
+                Score = Math.Round((double)correctAnswers / Math.Max(1, test.TotalQuestions) * 100),
+                DailyPlanRegenerated = true,
+                DailyPlan = newDailyPlans,
+                Recommendation = $"Ваш уровень успешно определён как {levelTitle}. Персональный план дня перестроен: включены актуальная лексика, грамматический блок и диалоговый тренажёр."
+            });
+        };
+
+        app.MapPost("/api/placement-tests/{testId:guid}/finish", finishTestHandler);
+        app.MapPost("/api/placement-test/{testId:guid}/finish", finishTestHandler);
 
         // ==========================================
         // 5. GET TEST RESULT
         // ==========================================
-        app.MapGet("/api/placement-tests/{testId:guid}/result", (
+        var getResultHandler = (
             Guid testId,
             HttpContext context,
             LinguaDataStore store) =>
@@ -268,7 +379,10 @@ public static class PlacementTestEndpoints
 
             var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
             return Results.Ok(BuildResultResponse(test, user));
-        });
+        };
+
+        app.MapGet("/api/placement-tests/{testId:guid}/result", getResultHandler);
+        app.MapGet("/api/placement-test/{testId:guid}/result", getResultHandler);
     }
 
     private static string Normalize(string? value)
@@ -279,38 +393,37 @@ public static class PlacementTestEndpoints
 
     private static object BuildTestResponse(PlacementTestSession test)
     {
+        var answeredMap = test.Answers.ToDictionary(a => a.PlacementTestQuestionId, a => a.UserAnswer);
         return new
         {
             test.Id,
             test.Status,
-            test.StartedAt,
             test.TotalQuestions,
-            AnsweredCount = test.Answers.Select(a => a.PlacementTestQuestionId).Distinct().Count(),
-            Questions = test.Questions
-                .OrderBy(q => q.Order)
-                .Select(q =>
-                {
-                    var answer = test.Answers.FirstOrDefault(a => a.PlacementTestQuestionId == q.Id);
-                    List<string> options = new();
-                    try
-                    {
-                        options = JsonSerializer.Deserialize<List<string>>(q.Options) ?? new();
-                    }
-                    catch { }
-
-                    return new
-                    {
-                        q.Id,
-                        q.Order,
-                        q.Skill,
-                        q.Type,
-                        q.Prompt,
-                        Options = options,
-                        IsAnswered = answer != null,
-                        UserAnswer = answer?.UserAnswer
-                    };
-                })
+            test.CorrectAnswers,
+            Questions = test.Questions.OrderBy(q => q.Order).Select(q => new
+            {
+                q.Id,
+                q.Order,
+                q.Skill,
+                q.Type,
+                q.Prompt,
+                Options = DeserializeOptions(q.Options),
+                IsAnswered = answeredMap.ContainsKey(q.Id),
+                UserAnswer = answeredMap.TryGetValue(q.Id, out var ans) ? ans : null
+            })
         };
+    }
+
+    private static List<string> DeserializeOptions(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(json) ?? new();
+        }
+        catch
+        {
+            return new();
+        }
     }
 
     private static object BuildResultResponse(
@@ -340,7 +453,7 @@ public static class PlacementTestEndpoints
     }
 }
 
-public record CreatePlacementTestRequest(string? LanguageCode = null);
+public record CreatePlacementTestRequest(string? LanguageCode = null, bool? ForceNew = null);
 
 public record SubmitPlacementAnswerRequest(
     Guid QuestionId,

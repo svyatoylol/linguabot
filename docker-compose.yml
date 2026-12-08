@@ -21,6 +21,18 @@ services:
     networks:
       - linguabot_network
 
+  xray:
+    image: teddysun/xray:latest
+    container_name: linguabot_xray
+    restart: unless-stopped
+    volumes:
+      - ./xray/config.json:/etc/xray/config.json:ro
+    ports:
+      - "127.0.0.1:10809:10809"
+      - "127.0.0.1:10808:10808"
+    networks:
+      - linguabot_network
+
   linguabot:
     build:
       context: .
@@ -30,20 +42,45 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      xray:
+        condition: service_started
     ports:
-      - "5000:8080"
+      - "127.0.0.1:5000:8080"
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8080
       - ConnectionStrings__DefaultConnection=Host=db;Port=5432;Database=linguabot_db;Username=postgres;Password=postgre_secure_password_2026
-      # Замените на ваши действующие ключи API:
-      - Gemini__ApiKey=${GEMINI_API_KEY:-}
-      - Gemini__Model=gemini-1.5-flash
-      - Grok__ApiKey=${GROK_API_KEY:-}
+      - Gemini__ApiKey=${GEMINI_API_KEY}
+      - Gemini__Model=gemini-3.5-flash-lite
+      - Grok__ApiKey=${GROK_API_KEY}
       - Grok__ModelSTT=whisper-large-v3
+      - HTTP_PROXY=http://xray:10809
+      - HTTPS_PROXY=http://xray:10809
+      - http_proxy=http://xray:10809
+      - https_proxy=http://xray:10809
+      - NO_PROXY=localhost,127.0.0.1,db,linguabot_postgres,caddy
+      - no_proxy=localhost,127.0.0.1,db,linguabot_postgres,caddy
     volumes:
       - linguabot_data:/app/App_Data
       - ./WebApplication1/WebApplication1/piper_models:/app/piper_models
+    networks:
+      - linguabot_network
+
+  caddy:
+    image: caddy:alpine
+    container_name: linguabot_caddy
+    restart: unless-stopped
+    depends_on:
+      - linguabot
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./ip.crt:/etc/caddy/ip.crt:ro
+      - ./ip.key:/etc/caddy/ip.key:ro
+      - caddy_data:/data
+      - caddy_config:/config
     networks:
       - linguabot_network
 
@@ -52,6 +89,10 @@ volumes:
     name: linguabot_pgdata
   linguabot_data:
     name: linguabot_data
+  caddy_data:
+    name: linguabot_caddy_data
+  caddy_config:
+    name: linguabot_caddy_config
 
 networks:
   linguabot_network:

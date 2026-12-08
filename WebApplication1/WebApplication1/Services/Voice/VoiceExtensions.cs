@@ -99,6 +99,7 @@ namespace VoiceService
                         {
                             "ru" => "Здравствуйте! Я хочу продолжить наш диалог.",
                             "es" => "¡Hola! Me gustaría practicar esta conversación.",
+                            "pl" => "Cześć! Chciałbym poćwiczyć rozmowę.",
                             _ => "Hello! I would like to practice speaking with you."
                         };
                     }

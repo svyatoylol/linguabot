@@ -14,6 +14,8 @@ public class DialogueAnalysisResult
 
 public class DetectedErrorResult
 {
+    public Guid? ErrorId { get; set; }
+
     public string OriginalText { get; set; } = "";
 
     public string CorrectedText { get; set; } = "";

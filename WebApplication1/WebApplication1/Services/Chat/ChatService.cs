@@ -1,7 +1,7 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 using LinguaBot.Data;
 using LinguaBot.Models;
+using LinguaBot.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -11,7 +11,7 @@ using WebApplication1.Models;
 namespace WebApplication1.Services.Chat
 {
     /// <summary>
-    /// Сервис оркестрации диалога LinguaBot и отправки запросов к Gemini.
+    /// Сервис оркестрации диалога LinguaBot с поддержкой динамических ИИ-провайдеров.
     /// </summary>
     public class ChatService : IChatService
     {
@@ -19,6 +19,8 @@ namespace WebApplication1.Services.Chat
         private readonly ApplicationDbContext _db;
         private readonly HttpClient _httpClient;
         private readonly GeminiOptions _options;
+        private readonly IAiProviderService _aiProvider;
+        private readonly LinguaDataStore? _store;
         private readonly IWebHostEnvironment _env;
         private readonly ILogger<ChatService> _logger;
 
@@ -27,15 +29,19 @@ namespace WebApplication1.Services.Chat
             ApplicationDbContext db,
             HttpClient httpClient,
             IOptions<GeminiOptions> options,
+            IAiProviderService aiProvider,
             IWebHostEnvironment env,
-            ILogger<ChatService> logger)
+            ILogger<ChatService> logger,
+            LinguaDataStore? store = null)
         {
             _contextService = contextService ?? throw new ArgumentNullException(nameof(contextService));
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
             _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
+            _aiProvider = aiProvider ?? throw new ArgumentNullException(nameof(aiProvider));
             _env = env ?? throw new ArgumentNullException(nameof(env));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _store = store;
         }
 
         public async Task<ChatExecutionResult> ProcessMessageAsync(
@@ -52,19 +58,24 @@ namespace WebApplication1.Services.Chat
                 return new ChatExecutionResult(false, null, 400, "Сообщение слишком длинное.");
             }
 
-            if (string.IsNullOrWhiteSpace(_options.ApiKey))
-            {
-                return new ChatExecutionResult(false, null, 500, "API-ключ Gemini не задан в User Secrets.");
-            }
-
-            // 1. Проверка сессии при передаче SessionId
+            // 1. Проверка сессии при передаче SessionId (из локального хранилища или DB)
             DialogueSession? session = null;
             if (request.SessionId.HasValue)
             {
-                session = await _db.DialogueSessions.FindAsync(new object[] { request.SessionId.Value }, cancellationToken);
-                if (session == null)
+                if (_store != null && _store.Sessions.TryGetValue(request.SessionId.Value, out var sSession))
                 {
-                    return new ChatExecutionResult(false, null, 404, $"Сессия с ID {request.SessionId.Value} не найдена.");
+                    session = sSession;
+                }
+                else if (_store == null || _store.IsDatabaseAvailable)
+                {
+                    try
+                    {
+                        session = await _db.DialogueSessions.FindAsync(new object[] { request.SessionId.Value }, cancellationToken);
+                    }
+                    catch
+                    {
+                        if (_store != null) _store.IsDatabaseAvailable = false;
+                    }
                 }
             }
 
@@ -77,49 +88,37 @@ namespace WebApplication1.Services.Chat
 
             try
             {
-                // 3. Формирование системной инструкции и контекста диалога
+                // 3. Формирование системной инструкции
                 var systemPrompt = _contextService.BuildSystemPrompt(
                     validation.Scenario,
                     validation.LanguageName,
                     validation.LanguageCode,
                     validation.Level);
 
-                var payload = await _contextService.BuildGeminiPayloadAsync(
-                    _db,
-                    request.SessionId,
-                    request.Message,
-                    systemPrompt,
-                    cancellationToken);
-
-                // 4. Отправка запроса в Gemini API
-                using var req = new HttpRequestMessage(HttpMethod.Post, _options.EndpointUrl)
-                {
-                    Content = JsonContent.Create(payload)
-                };
-                req.Headers.Add("x-goog-api-key", _options.ApiKey);
-
-                using var response = await _httpClient.SendAsync(req, cancellationToken);
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    var err = await response.Content.ReadAsStringAsync(cancellationToken);
-                    _logger.LogError("Gemini error {StatusCode}: {Error}", (int)response.StatusCode, err);
-
-                    var msg = _env.IsDevelopment()
-                        ? $"Ошибка Google {(int)response.StatusCode}: {err}"
-                        : "Сервис ИИ временно недоступен.";
-                    return new ChatExecutionResult(false, null, 502, msg);
-                }
-
-                var json = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
-
+                // 4. Формируем историю диалога (если передан SessionId) и отправляем через унифицированный сервис ИИ
                 string? aiText = null;
-                if (json.TryGetProperty("candidates", out var candidates) && candidates.GetArrayLength() > 0 &&
-                    candidates[0].TryGetProperty("content", out var content) &&
-                    content.TryGetProperty("parts", out var parts) && parts.GetArrayLength() > 0)
+                var historyForAi = new List<(string Role, string Content)>();
+
+                if (request.SessionId.HasValue && _store != null)
                 {
-                    aiText = string.Concat(parts.EnumerateArray()
-                        .Select(p => p.TryGetProperty("text", out var t) ? t.GetString() : null));
+                    var recent = _store.Messages.Values
+                        .Where(m => m.SessionId == request.SessionId.Value)
+                        .OrderBy(m => m.CreatedAt)
+                        .TakeLast(10);
+                    foreach (var m in recent)
+                    {
+                        historyForAi.Add((m.Role, m.Content));
+                    }
+                }
+                historyForAi.Add(("user", request.Message));
+
+                try
+                {
+                    aiText = await _aiProvider.GenerateChatReplyAsync(systemPrompt, historyForAi, null, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "ChatService: AI provider call threw exception.");
                 }
 
                 if (string.IsNullOrEmpty(aiText))
@@ -127,33 +126,71 @@ namespace WebApplication1.Services.Chat
                     return new ChatExecutionResult(false, null, 502, "Не удалось получить ответ. Попробуйте переформулировать вопрос.");
                 }
 
-                // 5. Сохранение сообщений в PostgreSQL при наличии активной сессии
+                // 5. Сохранение сообщений в хранилище и PostgreSQL при наличии активной сессии
                 if (request.SessionId.HasValue)
                 {
-                    _db.DialogueMessages.Add(new DialogueMessage
+                    if (_store != null)
                     {
-                        SessionId = request.SessionId.Value,
-                        Role = "user",
-                        Content = request.Message
-                    });
+                        var userMsg = new DialogueMessage
+                        {
+                            SessionId = request.SessionId.Value,
+                            Role = "user",
+                            Content = request.Message,
+                            IsVoice = request.IsVoice
+                        };
+                        var botMsg = new DialogueMessage
+                        {
+                            SessionId = request.SessionId.Value,
+                            Role = "assistant",
+                            Content = aiText
+                        };
+                        _store.Messages[userMsg.Id] = userMsg;
+                        _store.Messages[botMsg.Id] = botMsg;
+                        if (_store.Sessions.TryGetValue(request.SessionId.Value, out var s))
+                        {
+                            s.Messages.Add(userMsg);
+                            s.Messages.Add(botMsg);
+                            s.IndependentTurnsCount++;
+                            _store.RecordUserActivity(s.UserId, s.LanguageCode, request.IsVoice ? "phonetics" : "speaking", request.IsVoice ? 3 : 2);
+                            _store.RecordUserActivity(s.UserId, s.LanguageCode, "grammar", 2);
+                        }
+                        _store.SaveToDisk();
+                    }
 
-                    _db.DialogueMessages.Add(new DialogueMessage
+                    if (session != null && (_store == null || _store.IsDatabaseAvailable))
                     {
-                        SessionId = request.SessionId.Value,
-                        Role = "assistant",
-                        Content = aiText
-                    });
+                        try
+                        {
+                            _db.DialogueMessages.Add(new DialogueMessage
+                            {
+                                SessionId = request.SessionId.Value,
+                                Role = "user",
+                                Content = request.Message,
+                                IsVoice = request.IsVoice
+                            });
 
-                    await _db.SaveChangesAsync(cancellationToken);
+                            _db.DialogueMessages.Add(new DialogueMessage
+                            {
+                                SessionId = request.SessionId.Value,
+                                Role = "assistant",
+                                Content = aiText
+                            });
+
+                            await _db.SaveChangesAsync(cancellationToken);
+                        }
+                        catch
+                        {
+                            if (_store != null) _store.IsDatabaseAvailable = false;
+                        }
+                    }
                 }
 
                 return new ChatExecutionResult(true, aiText);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Ошибка при обработке запроса в ChatService");
-                var msg = _env.IsDevelopment() ? $"Ошибка сервера: {ex.Message}" : "Внутренняя ошибка сервера.";
-                return new ChatExecutionResult(false, null, 500, msg);
+                _logger.LogError(ex, "Unexpected error in ChatService");
+                return new ChatExecutionResult(false, null, 500, "Внутренняя ошибка сервиса чата.");
             }
         }
     }

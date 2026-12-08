@@ -51,7 +51,7 @@ namespace VoiceService
                 callState.Language, callState.Scenario, callState.Level);
 
             // Отправляем клиенту подтверждение подключения к звонку
-            await SendJsonAsync(webSocket, new
+            await SendJsonAsync(webSocket, callState, new
             {
                 type = "call_connected",
                 language = callState.Language,
@@ -91,7 +91,7 @@ namespace VoiceService
                         var turnCts = callState.NewTurn();
 
                         // Асинхронно обрабатываем голосовую реплику
-                        _ = ProcessTurnAsync(webSocket, audioStream, "speech.webm", callState, turnCts.Token);
+                        _ = ProcessTurnAsync(webSocket, audioStream, "speech.webm", callState, null, turnCts.Token);
                     }
                     // 2. Клиент отправил текстовую команду (JSON)
                     else if (receiveResult.MessageType == WebSocketMessageType.Text)
@@ -121,6 +121,7 @@ namespace VoiceService
             finally
             {
                 callState.CancelTurn();
+                callState.SendLock.Dispose();
                 _logger.LogInformation("VoiceCall: Звонок завершен.");
             }
         }
@@ -151,7 +152,7 @@ namespace VoiceService
                         if (root.TryGetProperty("level", out var lvlProp)) state.Level = lvlProp.GetString() ?? state.Level;
                         if (root.TryGetProperty("sessionId", out var sProp) && Guid.TryParse(sProp.GetString(), out var sId)) state.SessionId = sId;
 
-                        await SendJsonAsync(webSocket, new
+                        await SendJsonAsync(webSocket, state, new
                         {
                             type = "config_updated",
                             language = state.Language,
@@ -166,22 +167,36 @@ namespace VoiceService
                     case "interrupt":
                         _logger.LogInformation("VoiceCall: Пользователь перебил бота (barge-in). Прерываем генерацию.");
                         state.CancelTurn();
-                        await SendJsonAsync(webSocket, new { type = "interrupted" }, CancellationToken.None);
+                        await SendJsonAsync(webSocket, state, new { type = "interrupted" }, CancellationToken.None);
                         break;
 
-                    // Аудио, закодированное в Base64
+                    // Аудио, закодированное в Base64 (+ опциональный транскрипт от Web Speech API)
                     case "audio":
                         if (root.TryGetProperty("data", out var dataProp))
                         {
                             var base64 = dataProp.GetString();
+                            var transcript = root.TryGetProperty("transcript", out var trProp) ? trProp.GetString() : null;
                             if (!string.IsNullOrWhiteSpace(base64))
                             {
                                 var bytes = Convert.FromBase64String(base64);
                                 var stream = new MemoryStream(bytes);
                                 var format = root.TryGetProperty("format", out var fProp) ? fProp.GetString() ?? "webm" : "webm";
-                                
+
                                 var turnCts = state.NewTurn();
-                                _ = ProcessTurnAsync(webSocket, stream, $"speech.{format}", state, turnCts.Token);
+                                _ = ProcessTurnAsync(webSocket, stream, $"speech.{format}", state, transcript, turnCts.Token);
+                            }
+                        }
+                        break;
+
+                    // Прямая голосовая реплика текстом (например, из браузерного ASR)
+                    case "text_turn":
+                        if (root.TryGetProperty("text", out var txtProp))
+                        {
+                            var text = txtProp.GetString();
+                            if (!string.IsNullOrWhiteSpace(text))
+                            {
+                                var turnCts = state.NewTurn();
+                                _ = ProcessTextTurnAsync(webSocket, text, state, turnCts.Token);
                             }
                         }
                         break;
@@ -190,8 +205,18 @@ namespace VoiceService
                     case "hang_up":
                     case "end_call":
                         state.CancelTurn();
-                        await SendJsonAsync(webSocket, new { type = "call_ended" }, CancellationToken.None);
-                        await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Hang up by client", CancellationToken.None);
+                        await SendJsonAsync(webSocket, state, new { type = "call_ended" }, CancellationToken.None);
+                        if (webSocket.State == WebSocketState.Open)
+                        {
+                            try
+                            {
+                                await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Hang up by client", CancellationToken.None);
+                            }
+                            catch (WebSocketException)
+                            {
+                                // Клиент уже закрыл соединение после получения call_ended
+                            }
+                        }
                         break;
                 }
             }
@@ -206,6 +231,7 @@ namespace VoiceService
             Stream audioStream,
             string fileName,
             CallState state,
+            string? fallbackTranscript,
             CancellationToken ct)
         {
             try
@@ -213,7 +239,7 @@ namespace VoiceService
                 if (ct.IsCancellationRequested || webSocket.State != WebSocketState.Open) return;
 
                 // Уведомляем клиента, что речь распознается
-                await SendJsonAsync(webSocket, new { type = "processing_speech" }, ct);
+                await SendJsonAsync(webSocket, state, new { type = "processing_speech" }, ct);
 
                 var result = await _orchestrator.ProcessVoiceAsync(
                     audioStream,
@@ -222,39 +248,12 @@ namespace VoiceService
                     state.Scenario,
                     state.Language,
                     state.Level,
-                    ct);
+                    ct,
+                    fallbackTranscript);
 
                 if (ct.IsCancellationRequested || webSocket.State != WebSocketState.Open) return;
 
-                if (!result.IsSuccess)
-                {
-                    await SendJsonAsync(webSocket, new
-                    {
-                        type = "error",
-                        error = result.Error,
-                        userText = result.UserText
-                    }, ct);
-                    return;
-                }
-
-                // 1. Отправляем распознанный текст пользователя и оценку произношения
-                await SendJsonAsync(webSocket, new
-                {
-                    type = "user_speech",
-                    text = result.UserText,
-                    language = result.DetectedLanguage ?? state.Language,
-                    pronunciationScore = result.PronunciationScore
-                }, ct);
-
-                // 2. Отправляем ответ ИИ (текст + аудио для немедленного воспроизведения)
-                await SendJsonAsync(webSocket, new
-                {
-                    type = "ai_speech",
-                    text = result.AiText,
-                    audioBase64 = result.AudioBase64,
-                    audioMimeType = result.AudioMimeType ?? "audio/wav",
-                    language = state.Language
-                }, ct);
+                await EmitTurnResultAsync(webSocket, state, result, ct);
             }
             catch (OperationCanceledException)
             {
@@ -265,7 +264,7 @@ namespace VoiceService
                 _logger.LogError(ex, "VoiceCall: Ошибка обработки реплики звонка");
                 if (webSocket.State == WebSocketState.Open)
                 {
-                    await SendJsonAsync(webSocket, new
+                    await SendJsonAsync(webSocket, state, new
                     {
                         type = "error",
                         error = "Ошибка обработки реплики в звонке."
@@ -278,6 +277,86 @@ namespace VoiceService
             }
         }
 
+        private async Task ProcessTextTurnAsync(
+            WebSocket webSocket,
+            string userText,
+            CallState state,
+            CancellationToken ct)
+        {
+            try
+            {
+                if (ct.IsCancellationRequested || webSocket.State != WebSocketState.Open) return;
+
+                await SendJsonAsync(webSocket, state, new { type = "processing_speech" }, ct);
+
+                var result = await _orchestrator.ProcessTextTurnAsync(
+                    userText,
+                    state.SessionId,
+                    state.Scenario,
+                    state.Language,
+                    state.Level,
+                    null,
+                    ct);
+
+                if (ct.IsCancellationRequested || webSocket.State != WebSocketState.Open) return;
+
+                await EmitTurnResultAsync(webSocket, state, result, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                _logger.LogInformation("VoiceCall: Обработка текстовой реплики прервана.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "VoiceCall: Ошибка обработки текстовой реплики звонка");
+                if (webSocket.State == WebSocketState.Open)
+                {
+                    await SendJsonAsync(webSocket, state, new
+                    {
+                        type = "error",
+                        error = "Ошибка обработки реплики в звонке."
+                    }, CancellationToken.None);
+                }
+            }
+        }
+
+        private static async Task EmitTurnResultAsync(
+            WebSocket webSocket,
+            CallState state,
+            VoiceOrchestrationResult result,
+            CancellationToken ct)
+        {
+            if (!result.IsSuccess)
+            {
+                await SendJsonAsync(webSocket, state, new
+                {
+                    type = "error",
+                    error = result.Error,
+                    userText = result.UserText
+                }, ct);
+                return;
+            }
+
+            // 1. Отправляем распознанный текст пользователя и оценку произношения
+            await SendJsonAsync(webSocket, state, new
+            {
+                type = "user_speech",
+                text = result.UserText,
+                language = result.DetectedLanguage ?? state.Language,
+                pronunciationScore = result.PronunciationScore
+            }, ct);
+
+            // 2. Отправляем ответ ИИ (текст + аудио для немедленного воспроизведения)
+            await SendJsonAsync(webSocket, state, new
+            {
+                type = "ai_speech",
+                text = result.AiText,
+                audioBase64 = result.AudioBase64,
+                audioMimeType = result.AudioMimeType ?? "audio/wav",
+                language = state.Language
+            }, ct);
+        }
+
         private static string NormalizeLanguage(string? lang)
         {
             if (string.IsNullOrWhiteSpace(lang)) return "en";
@@ -286,16 +365,30 @@ namespace VoiceService
             {
                 "ru" or "russian" or "русский" => "ru",
                 "pl" or "polish" or "polski" => "pl",
+                "es" or "spanish" or "español" or "espanol" => "es",
+                "de" or "german" or "deutsch" => "de",
+                "fr" or "french" or "français" or "francais" => "fr",
                 _ => "en"
             };
         }
 
-        private static async Task SendJsonAsync(WebSocket socket, object payload, CancellationToken ct)
+        private static async Task SendJsonAsync(WebSocket socket, CallState state, object payload, CancellationToken ct)
         {
             if (socket.State != WebSocketState.Open) return;
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var bytes = Encoding.UTF8.GetBytes(json);
-            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+            await state.SendLock.WaitAsync(ct);
+            try
+            {
+                if (socket.State == WebSocketState.Open)
+                {
+                    await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+                }
+            }
+            finally
+            {
+                state.SendLock.Release();
+            }
         }
 
         private class CallState
@@ -304,6 +397,7 @@ namespace VoiceService
             public string Scenario { get; set; } = "free_talk";
             public string Level { get; set; } = "A1-A2";
             public Guid? SessionId { get; set; }
+            public SemaphoreSlim SendLock { get; } = new(1, 1);
             public CancellationTokenSource? CurrentTurnCts { get; set; }
 
             public CancellationTokenSource NewTurn()

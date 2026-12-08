@@ -78,8 +78,17 @@ const state = {
   activePracticeCategory: 'all',
   activeSessionId: null,
   activeDialogue: null,
+  startingDialogue: false,
   isRecording: false,
   speechRecognition: null,
+  voiceSocket: null,
+  voiceRecorder: null,
+  voiceStream: null,
+  voiceChunks: [],
+  voiceModeActive: false,
+  voicePlayback: null,
+  voiceRecognition: null,
+  voiceLiveTranscript: '',
   profile: {
     name: 'Гость',
     email: 'email не указан',
@@ -161,9 +170,19 @@ function handleOfflineRequest(path, method, body) {
   if (path.includes('/profile')) return state.profile;
   if (path.includes('/daily-plan')) return { items: state.dailyPlan };
   if (path.includes('/dictionary')) return { words: state.dictionary };
-  if (path.includes('/exercises')) return state.exercises;
+  if (method === 'GET' && path.includes('/exercises')) {
+    if (state.exercises && state.exercises.length) return state.exercises;
+    try {
+      const lang = getActiveLanguage();
+      const cached = JSON.parse(localStorage.getItem(`linguabot_offline_exercises_${lang}`) || '[]');
+      if (cached.length) return cached;
+    } catch {}
+    return [];
+  }
   if (path.includes('/recommendations')) return { recommendations: state.recommendation ? [state.recommendation] : [] };
-  throw new Error('Действие недоступно без подключения к интернету.');
+  const offlineErr = new Error('Действие недоступно без подключения к интернету.');
+  offlineErr.isOffline = true;
+  throw offlineErr;
 }
 
 function toast(message, type = '') {
@@ -279,23 +298,68 @@ function setMessage(el, text = '', type = '') {
 /* ROUTING & NAVIGATION                                    */
 /* ======================================================== */
 
+function openMenu() {
+  const menu = $('#main-nav'), toggle = $('#menu-toggle');
+  if (!menu || !toggle) return;
+  menu.hidden = false;
+  menu.classList.add('open');
+  toggle.setAttribute('aria-expanded', 'true');
+}
+
 function closeMenu() {
   const menu = $('#main-nav'), toggle = $('#menu-toggle');
   if (!menu || !toggle) return;
   menu.hidden = true;
+  menu.classList.remove('open');
   toggle.setAttribute('aria-expanded', 'false');
 }
 
 function toggleMenu() {
-  const menu = $('#main-nav'), toggle = $('#menu-toggle');
-  if (!menu || !toggle) return;
-  menu.hidden = !menu.hidden;
-  toggle.setAttribute('aria-expanded', String(!menu.hidden));
+  const menu = $('#main-nav');
+  if (!menu) return;
+  const isClosed = menu.hidden || !menu.classList.contains('open');
+  if (isClosed) openMenu();
+  else closeMenu();
 }
 
-function navigate(page) {
+async function resumeActiveSession(sessionId, fallbackToIntro = true) {
+  if (!sessionId || state.startingDialogue) return;
+  state.startingDialogue = true;
+  try {
+    const data = await apiRequest(`/dialogues/${sessionId}`);
+    state.activeDialogue = {
+      sessionId: data.id || sessionId,
+      scenarioId: data.scenario?.id || data.scenarioId || data.scenario || 'introduction',
+      scenario: data.scenario,
+      mode: data.mode || 'Standard',
+      languageCode: data.languageCode || getActiveLanguage(),
+      targetLanguage: data.languageCode || getActiveLanguage(),
+      level: data.level || state.profile.level,
+      messages: data.messages || []
+    };
+    state.activeSessionId = state.activeDialogue.sessionId;
+    openChatScreen(state.activeDialogue);
+  } catch (err) {
+    state.activeSessionId = null;
+    state.activeDialogue = null;
+    if (fallbackToIntro) {
+      state.startingDialogue = false;
+      await startDialogue('introduction');
+    } else {
+      toast(err.message || 'Не удалось загрузить диалог.', 'error');
+    }
+  } finally {
+    state.startingDialogue = false;
+  }
+}
+
+function navigate(page, { skipProfileLoad = false } = {}) {
   const valid = ['today', 'catalog', 'chat', 'practice', 'dictionary', 'progress', 'profile'];
   if (!valid.includes(page)) page = 'today';
+
+  if (state.page === 'chat' && page !== 'chat' && (state.voiceModeActive || state.voiceSocket)) {
+    toggleVoicePanel(false);
+  }
 
   state.previousPage = state.page;
   state.page = page;
@@ -303,16 +367,31 @@ function navigate(page) {
   $$('.page').forEach(sec => sec.classList.toggle('active', sec.id === `page-${page}`));
   $$('.nav-link').forEach(btn => btn.classList.toggle('active', btn.dataset.page === page));
 
-  window.location.hash = page;
+  if (window.location.hash !== `#${page}`) {
+    window.location.hash = page;
+  }
   closeMenu();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
   if (page === 'today') loadDailyPlan();
   if (page === 'catalog') renderScenarios();
+  if (page === 'chat' && !state.startingDialogue) {
+    if (!state.activeSessionId) {
+      startDialogue('introduction');
+      return;
+    }
+    const needsLoad = !state.activeDialogue ||
+      state.activeDialogue.sessionId !== state.activeSessionId ||
+      $('#chat-messages')?.children.length === 0;
+    if (needsLoad) {
+      resumeActiveSession(state.activeSessionId, true);
+      return;
+    }
+  }
   if (page === 'practice') loadPracticeExercises(state.activePracticeCategory);
   if (page === 'dictionary') loadDictionary();
   if (page === 'progress') loadProgressDashboard();
-  if (page === 'profile') loadProfile();
+  if (page === 'profile' && !skipProfileLoad) loadProfile();
 }
 
 function showModal(id) {
@@ -337,23 +416,57 @@ function hideModal(id) {
 /* 1. TODAY & ONBOARDING ASSESSMENT                        */
 /* ======================================================== */
 
-async function loadDailyPlan() {
+let _dailyPlanPromise = null;
+let _dailyPlanPromiseLang = null;
+
+async function loadDailyPlan(lang) {
+  const activeLang = lang || getActiveLanguage();
+  if (_dailyPlanPromise && _dailyPlanPromiseLang === activeLang) {
+    return _dailyPlanPromise;
+  }
+  _dailyPlanPromiseLang = activeLang;
+  _dailyPlanPromise = (async () => {
+    try {
+      const data = await apiRequest(`/daily-plan?language=${encodeURIComponent(activeLang)}`);
+      if (data?.items) {
+        state.dailyPlan = data.items;
+        renderDailyPlan(data);
+      }
+      if (data?.activeSessionId) {
+        state.activeSessionId = data.activeSessionId;
+        $('#resume-daily-dialogue').textContent = `Продолжить: ${data.activeScenario || 'Диалог'}`;
+        $('#resume-daily-dialogue').hidden = false;
+      } else {
+        $('#resume-daily-dialogue').hidden = true;
+      }
+      await loadRecommendations();
+    } catch (err) {
+      console.error('Daily plan error:', err);
+    } finally {
+      _dailyPlanPromise = null;
+      _dailyPlanPromiseLang = null;
+    }
+  })();
+  return _dailyPlanPromise;
+}
+
+async function regenerateDailyPlan() {
+  const btn = $('#btn-regenerate-daily-plan');
+  setBusy(btn, true, 'Генерация…');
   try {
-    const data = await apiRequest('/daily-plan');
+    const activeLang = getActiveLanguage();
+    const data = await apiRequest(`/daily-plan/regenerate?language=${encodeURIComponent(activeLang)}`, { method: 'POST' });
     if (data?.items) {
       state.dailyPlan = data.items;
       renderDailyPlan(data);
+      toast('Персональный план дня составлен Gemini AI!', 'success');
+      await loadProfile();
+      await loadProgressDashboard();
     }
-    if (data?.activeSessionId) {
-      state.activeSessionId = data.activeSessionId;
-      $('#resume-daily-dialogue').textContent = `Продолжить: ${data.activeScenario || 'Диалог'}`;
-      $('#resume-daily-dialogue').hidden = false;
-    } else {
-      $('#resume-daily-dialogue').hidden = true;
-    }
-    await loadRecommendations();
   } catch (err) {
-    console.error('Daily plan error:', err);
+    toast(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
   }
 }
 
@@ -362,14 +475,19 @@ function renderDailyPlan(data) {
   if (!container) return;
 
   if (data.progressPercent !== undefined) {
-    $('#daily-goal-pill').textContent = `${data.completedMinutes || 15} / ${data.goalMinutes || 20} мин (${data.progressPercent}%)`;
+    const mins = data.completedMinutes !== undefined ? data.completedMinutes : 0;
+    const goal = data.goalMinutes || 20;
+    $('#daily-goal-pill').textContent = `${mins} / ${goal} мин (${data.progressPercent}%)`;
   }
 
   container.innerHTML = data.items.map(item => `
     <div class="daily-step-item ${item.isCompleted ? 'completed' : ''}" data-step-id="${item.id}">
       <input type="checkbox" ${item.isCompleted ? 'checked' : ''} aria-label="Отметить шаг">
       <div class="step-info">
-        <b>${escapeHTML(item.title)}</b>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <b>${escapeHTML(item.title)}</b>
+          <span class="badge-gemini" style="font-size:0.68rem;padding:1px 6px;border-radius:12px;background:rgba(99,102,241,0.12);color:var(--accent,#4f46e5);font-weight:600;">✨ Gemini AI</span>
+        </div>
         <small>${escapeHTML(item.subtitle)}</small>
       </div>
       <button class="step-btn" data-target="${escapeHTML(item.actionTarget)}" type="button">Перейти →</button>
@@ -576,13 +694,14 @@ async function handleNextPlacementQuestion() {
       $('#placement-feedback-box').hidden = true;
       $('#placement-result-body').hidden = false;
 
-      const level = res.currentLevel || 'A1-A2';
+      const level = res.resultLevel || res.currentLevel || res.CurrentLevel || 'A1-A2';
       state.profile.level = level;
-      $('#placement-result-level').textContent = `Ваш уровень: ${level}`;
+      $('#placement-result-level').textContent = `Ваш уровень: ${res.levelTitle || level}`;
       $('#placement-result-desc').textContent = `${res.recommendation || ''} Результат: ${res.score}% (${res.correctAnswers} из ${res.totalQuestions}).`;
 
-      toast(`Тест завершён! Уровень ${level} установлен в профиле.`, 'success');
-      loadProfile();
+      toast(`Тест завершён! Уровень ${level} установлен в профиле. План дня перестроен под ваш уровень!`, 'success');
+      await loadProfile();
+      await loadDailyPlan();
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -672,9 +791,10 @@ function getLanguageName(code) {
   }
 }
 
-async function setLearningLanguage(lang, syncServer = true) {
+async function setLearningLanguage(lang, syncServer = true, reloadPractice = true) {
   if (!lang) return;
   const code = lang.toLowerCase().trim();
+  const prevLang = (state.profile.targetLanguage || '').toLowerCase().trim();
   state.profile.targetLanguage = code;
   localStorage.setItem('linguabot_target_lang', code);
 
@@ -688,9 +808,23 @@ async function setLearningLanguage(lang, syncServer = true) {
   const prof = $('#profile-language');
   if (prof && prof.value !== code) prof.value = code;
 
+  const dictFilter = $('#dict-lang-filter');
+  if (dictFilter && dictFilter.value !== code) {
+    dictFilter.value = code;
+  }
+
+  const manualLang = $('#manual-lang-select');
+  if (manualLang && manualLang.value !== code) {
+    manualLang.value = code;
+  }
+
   const lvlEl = $('#catalog-level');
   if (lvlEl) {
     lvlEl.textContent = `Уровень: ${state.profile.level || 'A1-A2'} · ${getLanguageName(code)}`;
+  }
+
+  if (reloadPractice && state.page === 'practice' && (syncServer || prevLang !== code)) {
+    loadPracticeExercises(state.activePracticeCategory || 'all');
   }
 
   if (syncServer) {
@@ -699,6 +833,13 @@ async function setLearningLanguage(lang, syncServer = true) {
         method: 'PATCH',
         body: { targetLanguage: code }
       });
+      await loadDailyPlan(code);
+      await loadDictionary(code);
+      await loadProfile();
+      await loadProgressDashboard();
+      if (state.page === 'practice') {
+        await loadPracticeExercises(state.activePracticeCategory || 'all');
+      }
     } catch (e) {
       console.warn('Language server sync error:', e);
     }
@@ -706,6 +847,7 @@ async function setLearningLanguage(lang, syncServer = true) {
 }
 
 async function startDialogue(scenarioId, mode = 'Standard') {
+  state.startingDialogue = true;
   try {
     const targetLanguage = getActiveLanguage();
     state.profile.targetLanguage = targetLanguage;
@@ -726,6 +868,8 @@ async function startDialogue(scenarioId, mode = 'Standard') {
     openChatScreen(result);
   } catch (err) {
     toast(err.message, 'error');
+  } finally {
+    state.startingDialogue = false;
   }
 }
 
@@ -745,10 +889,19 @@ function openChatScreen(dialogueData) {
   const messagesBox = $('#chat-messages');
   messagesBox.innerHTML = '';
 
-  if (dialogueData.welcomeMessage) {
+  if (Array.isArray(dialogueData.messages) && dialogueData.messages.length > 0) {
+    dialogueData.messages.forEach(m => {
+      appendMessage(m.role || 'assistant', m.content || '', Boolean(m.usedHint));
+    });
+  } else if (dialogueData.welcomeMessage) {
     appendMessage('assistant', dialogueData.welcomeMessage);
   }
 
+  toggleVoicePanel(false);
+  const transcriptEl = $('#voice-transcript');
+  if (transcriptEl) {
+    transcriptEl.innerHTML = '<div class="voice-transcript-empty" id="voice-transcript-empty">Здесь появятся ваши реплики и ответы LinguaBot</div>';
+  }
   $('#hints-drawer').hidden = true;
   $('#speech-preview-bar').hidden = true;
   $('#chat-text-input').value = '';
@@ -763,21 +916,33 @@ function appendMessage(role, text, usedHint = false) {
   const row = document.createElement('div');
   row.className = `chat-row ${role}`;
 
-  let contentHtml = escapeHTML(text);
+  let speechText = text;
+  let tipText = '';
+  if (role === 'assistant' && text.includes('💡')) {
+    const tipIdx = text.indexOf('💡');
+    speechText = text.substring(0, tipIdx).trim();
+    tipText = text.substring(tipIdx).trim();
+  }
+
+  let contentHtml = escapeHTML(speechText);
   if (role === 'assistant') {
-    contentHtml = text.split(/\s+/).map(word => {
-      const clean = word.replace(/[.,!?;:()"]/g, '');
-      if (clean.length > 2) {
+    contentHtml = speechText.split(/\s+/).map(word => {
+      const clean = word.replace(/^[«"“'‘(\[¡¿]+|[»"”'’)\],.!?;:…]+$/g, '').trim();
+      if (clean.length > 1) {
         return `<span class="interactive-word" data-word="${escapeHTML(clean)}">${escapeHTML(word)}</span>`;
       }
       return escapeHTML(word);
     }).join(' ');
   }
 
+  const tipHtml = tipText
+    ? `<div class="chat-feedback-callout" style="margin-top:8px;padding:8px 12px;background:rgba(245,158,11,0.12);border-left:3px solid #f59e0b;border-radius:6px;font-size:12px;line-height:1.4;color:var(--text,#1e293b);">${escapeHTML(tipText)}</div>`
+    : '';
+
   row.innerHTML = `
     <div class="msg-avatar ${role === 'user' ? 'user-avatar' : ''}">${role === 'user' ? 'Я' : 'AI'}</div>
     <div class="bubble-wrap">
-      <div class="bubble">${contentHtml}</div>
+      <div class="bubble">${contentHtml}${tipHtml}</div>
       <div class="bubble-meta">
         ${role === 'assistant' ? `<button class="btn-listen" type="button">▶ Озвучить</button>` : ''}
         ${usedHint ? `<span class="hint-flag">с подсказкой</span>` : ''}
@@ -787,7 +952,7 @@ function appendMessage(role, text, usedHint = false) {
 
   if (role === 'assistant') {
     const listenBtn = $('.btn-listen', row);
-    listenBtn?.addEventListener('click', () => speakText(text, state.profile.targetLanguage));
+    listenBtn?.addEventListener('click', () => speakText(speechText || text, state.profile.targetLanguage));
   }
 
   box.appendChild(row);
@@ -820,11 +985,349 @@ async function sendChatMessage(content, usedHint = false, isVoice = false) {
 }
 
 /* ======================================================== */
+/* REAL-TIME VOICE CONVERSATION (WebSocket Voice Call)      */
+/* ======================================================== */
+
+function setVoiceStatus(status, title, subtitle, phase = '') {
+  const statusEl = $('#voice-call-status');
+  const titleEl = $('#voice-stage-title');
+  const subtitleEl = $('#voice-stage-subtitle');
+  if (statusEl) statusEl.textContent = status;
+  if (titleEl) titleEl.textContent = title;
+  if (subtitleEl) subtitleEl.textContent = subtitle;
+  const stage = $('#voice-stage');
+  if (stage) stage.dataset.phase = phase;
+}
+
+function addVoiceTranscript(role, text, score = null) {
+  const list = $('#voice-transcript');
+  if (!list || !text) return;
+  $('#voice-transcript-empty')?.remove();
+  const item = document.createElement('div');
+  item.className = `voice-transcript-item ${role}`;
+  const label = document.createElement('span');
+  label.className = 'voice-transcript-label';
+  label.textContent = role === 'user'
+    ? (score !== null && score !== undefined ? `Вы · точность ${score}%` : 'Вы')
+    : 'LinguaBot';
+  const content = document.createElement('p');
+  content.textContent = text;
+  item.append(label, content);
+  list.appendChild(item);
+  list.scrollTop = list.scrollHeight;
+}
+
+function voiceSocketUrl() {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const language = state.activeDialogue?.targetLanguage || state.activeDialogue?.language ||
+    state.activeDialogue?.languageCode || state.profile?.targetLanguage || 'en';
+  const scenario = state.activeDialogue?.scenarioId || state.activeDialogue?.scenario?.id || state.activeDialogue?.scenario || 'introduction';
+  const level = state.activeDialogue?.level || state.profile?.level || 'A1-A2';
+  const params = new URLSearchParams({ lang: language, scenario, level });
+  if (state.activeSessionId) params.set('sessionId', state.activeSessionId);
+  return `${scheme}//${location.host}/ws/voice-call?${params.toString()}`;
+}
+
+async function connectVoiceMode() {
+  if (state.voiceSocket && state.voiceSocket.readyState === WebSocket.OPEN) return;
+  if (!window.WebSocket) {
+    toast('Этот браузер не поддерживает WebSocket.', 'error');
+    return;
+  }
+  if (!window.isSecureContext && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+    toast('Для доступа к микрофону требуется HTTPS или localhost.', 'error');
+    return;
+  }
+
+  const connectBtn = $('#voice-connect-btn');
+  if (connectBtn) { connectBtn.disabled = true; connectBtn.textContent = 'Подключение…'; }
+  setVoiceStatus('Подключаемся к серверу…', 'Устанавливаем соединение', 'Пожалуйста, подождите.', 'connecting');
+
+  try {
+    const socket = new WebSocket(voiceSocketUrl());
+    state.voiceSocket = socket;
+    socket.onopen = () => {
+      state.voiceModeActive = true;
+      if (connectBtn) { connectBtn.disabled = true; connectBtn.textContent = 'Подключено'; }
+      $('#voice-talk-btn').disabled = false;
+      $('#voice-end-btn').disabled = false;
+      setVoiceStatus('Соединение установлено', 'Можно начинать разговор', 'Нажмите «Говорить», произнесите реплику и нажмите «Отправить».', 'ready');
+    };
+    socket.onmessage = async event => {
+      let data;
+      try { data = JSON.parse(event.data); } catch { return; }
+      switch (data.type) {
+        case 'call_connected':
+          setVoiceStatus('LinguaBot на связи', 'Я вас слушаю', 'Нажмите кнопку микрофона, чтобы записать реплику.', 'ready');
+          break;
+        case 'processing_speech':
+          setVoiceStatus('Обрабатываю вашу речь…', 'Анализирую сказанное', 'Сейчас подготовлю ответ.', 'processing');
+          $('#voice-talk-btn').disabled = true;
+          break;
+        case 'user_speech':
+          addVoiceTranscript('user', data.text || '', data.pronunciationScore);
+          if (state.activeSessionId && data.text) {
+            appendMessage('user', data.text, false);
+          }
+          break;
+        case 'ai_speech':
+          addVoiceTranscript('assistant', data.text || '');
+          if (state.activeSessionId && data.text) {
+            appendMessage('assistant', data.text);
+          }
+          $('#voice-talk-btn').disabled = false;
+          if (data.audioBase64) {
+            try {
+              const binary = atob(data.audioBase64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+              const blob = new Blob([bytes], { type: data.audioMimeType || 'audio/wav' });
+              const objUrl = URL.createObjectURL(blob);
+              if (state.voicePlayback) state.voicePlayback.pause();
+              state.voicePlayback = new Audio(objUrl);
+              state.voicePlayback.onended = () => {
+                URL.revokeObjectURL(objUrl);
+                setVoiceStatus('LinguaBot ответил', 'Ваш ход', 'Нажмите «Говорить», чтобы продолжить диалог.', 'ready');
+              };
+              state.voicePlayback.onerror = () => {
+                URL.revokeObjectURL(objUrl);
+                setVoiceStatus('Ответ получен', 'Ваш ход', 'Нажмите «Говорить», чтобы продолжить диалог.', 'ready');
+              };
+              setVoiceStatus('LinguaBot говорит…', 'Слушайте ответ', 'После ответа можно продолжить разговор.', 'speaking');
+              await state.voicePlayback.play();
+            } catch (err) {
+              console.warn('Voice playback failed:', err);
+              speakText(data.text || '', data.language || getActiveLanguage(), () => {
+                setVoiceStatus('LinguaBot ответил', 'Ваш ход', 'Нажмите «Говорить», чтобы продолжить диалог.', 'ready');
+              });
+            }
+          } else if (data.text && 'speechSynthesis' in window) {
+            setVoiceStatus('LinguaBot говорит…', 'Слушайте ответ', 'После ответа можно продолжить разговор.', 'speaking');
+            speakText(data.text, data.language || getActiveLanguage(), () => {
+              setVoiceStatus('LinguaBot ответил', 'Ваш ход', 'Нажмите «Говорить», чтобы продолжить диалог.', 'ready');
+            });
+          } else {
+            setVoiceStatus('Ответ получен', 'Ваш ход', 'Нажмите «Говорить», чтобы продолжить диалог.', 'ready');
+          }
+          break;
+        case 'error':
+          $('#voice-talk-btn').disabled = false;
+          setVoiceStatus('Не удалось обработать реплику', 'Попробуйте ещё раз', data.error || 'Проверьте подключение и повторите попытку.', 'error');
+          toast(data.error || 'Ошибка голосового диалога.', 'error');
+          break;
+        case 'call_ended':
+          setVoiceStatus('Разговор завершён', 'До встречи!', 'Вы можете вернуться к обычной переписке.', 'ready');
+          break;
+      }
+    };
+    socket.onerror = () => {
+      setVoiceStatus('Ошибка соединения', 'Не удалось подключиться', 'Проверьте сервер и попробуйте ещё раз.', 'error');
+      toast('Не удалось подключиться к голосовому режиму.', 'error');
+      resetVoiceControls();
+    };
+    socket.onclose = () => {
+      state.voiceModeActive = false;
+      stopVoiceRecording(true);
+      resetVoiceControls();
+      const panel = $('#voice-conversation-panel');
+      if (panel && !panel.hidden) {
+        setVoiceStatus('Соединение закрыто', 'Голосовой режим отключён', 'Чтобы продолжить, подключитесь снова.', 'ready');
+      }
+    };
+  } catch (err) {
+    console.error(err);
+    resetVoiceControls();
+    setVoiceStatus('Ошибка подключения', 'Не удалось начать разговор', err.message || 'Попробуйте позже.', 'error');
+  }
+}
+
+function resetVoiceControls() {
+  const connectBtn = $('#voice-connect-btn');
+  if (connectBtn) { connectBtn.disabled = false; connectBtn.textContent = 'Подключиться'; }
+  const talkBtn = $('#voice-talk-btn');
+  if (talkBtn) { talkBtn.disabled = true; talkBtn.classList.remove('recording'); }
+  const label = $('#voice-talk-label');
+  if (label) label.textContent = 'Говорить';
+  const endBtn = $('#voice-end-btn');
+  if (endBtn) endBtn.disabled = true;
+}
+
+async function startVoiceRecording() {
+  if (!state.voiceSocket || state.voiceSocket.readyState !== WebSocket.OPEN) {
+    toast('Сначала подключитесь к голосовому режиму.', 'warning');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    toast('Браузер не поддерживает запись аудио.', 'error');
+    return;
+  }
+  try {
+    if (state.voicePlayback) {
+      state.voicePlayback.pause();
+      state.voicePlayback = null;
+    }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+
+    state.voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+    const mimeType = preferred.find(type => MediaRecorder.isTypeSupported(type)) || '';
+    state.voiceRecorder = mimeType
+      ? new MediaRecorder(state.voiceStream, { mimeType })
+      : new MediaRecorder(state.voiceStream);
+    state.voiceChunks = [];
+    state.voiceLiveTranscript = '';
+
+    // Параллельный локальный Web Speech API (как резервный транскрипт, если серверный STT без ключа)
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = getSpeechLanguageTag();
+        rec.onresult = ev => {
+          let txt = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            txt += ev.results[i][0].transcript + ' ';
+          }
+          state.voiceLiveTranscript = txt.trim();
+        };
+        rec.onerror = () => {};
+        rec.start();
+        state.voiceRecognition = rec;
+      } catch {}
+    }
+
+    state.voiceRecorder.ondataavailable = event => {
+      if (event.data?.size) state.voiceChunks.push(event.data);
+    };
+    state.voiceRecorder.onstop = async () => {
+      const recorder = state.voiceRecorder;
+      const blob = new Blob(state.voiceChunks, { type: recorder?.mimeType || 'audio/webm' });
+      const liveTranscript = (state.voiceLiveTranscript || '').trim();
+      state.voiceChunks = [];
+      state.voiceLiveTranscript = '';
+      if (state.voiceRecognition) {
+        try { state.voiceRecognition.stop(); } catch {}
+        state.voiceRecognition = null;
+      }
+      state.voiceStream?.getTracks().forEach(track => track.stop());
+      state.voiceStream = null;
+      state.voiceRecorder = null;
+
+      if (blob.size && state.voiceSocket?.readyState === WebSocket.OPEN) {
+        setVoiceStatus('Отправляю аудио…', 'Передаю вашу реплику', 'LinguaBot скоро ответит.', 'processing');
+        $('#voice-talk-btn').disabled = true;
+        if (liveTranscript) {
+          const buf = await blob.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+          const ext = (recorder?.mimeType || '').includes('ogg') ? 'ogg' : 'webm';
+          state.voiceSocket.send(JSON.stringify({
+            type: 'audio',
+            data: btoa(binary),
+            format: ext,
+            transcript: liveTranscript
+          }));
+        } else {
+          state.voiceSocket.send(blob);
+        }
+      } else {
+        $('#voice-talk-btn').disabled = false;
+        setVoiceStatus('Запись слишком короткая', 'Попробуйте ещё раз', 'Нажмите «Говорить», произнесите фразу и нажмите «Отправить».', 'ready');
+      }
+    };
+    state.voiceRecorder.start();
+    $('#voice-talk-btn').classList.add('recording');
+    $('#voice-talk-label').textContent = 'Отправить';
+    setVoiceStatus('Идёт запись', 'Я вас слушаю', 'Говорите, затем нажмите «Отправить».', 'recording');
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось получить доступ к микрофону. Проверьте разрешения браузера.', 'error');
+    stopVoiceRecording(true);
+  }
+}
+
+function stopVoiceRecording(cancel = false) {
+  if (state.voiceRecognition) {
+    try { cancel ? state.voiceRecognition.abort() : state.voiceRecognition.stop(); } catch {}
+    if (cancel) state.voiceRecognition = null;
+  }
+  const recorder = state.voiceRecorder;
+  if (recorder && recorder.state !== 'inactive') {
+    if (cancel) {
+      recorder.onstop = null;
+      try { recorder.stop(); } catch {}
+      state.voiceStream?.getTracks().forEach(track => track.stop());
+      state.voiceStream = null;
+      state.voiceRecorder = null;
+      state.voiceChunks = [];
+      state.voiceLiveTranscript = '';
+    } else {
+      try { recorder.stop(); } catch {}
+    }
+  } else {
+    state.voiceStream?.getTracks().forEach(track => track.stop());
+    state.voiceStream = null;
+  }
+  $('#voice-talk-btn')?.classList.remove('recording');
+  if ($('#voice-talk-label')) $('#voice-talk-label').textContent = 'Говорить';
+}
+
+function endVoiceMode() {
+  stopVoiceRecording(true);
+  if (state.voicePlayback) {
+    state.voicePlayback.pause();
+    state.voicePlayback = null;
+  }
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  const socket = state.voiceSocket;
+  state.voiceSocket = null;
+  state.voiceModeActive = false;
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    try { socket.send(JSON.stringify({ type: 'hang_up' })); } catch {}
+    try { socket.close(1000, 'Call ended by user'); } catch {}
+  }
+  resetVoiceControls();
+  setVoiceStatus('Голосовой режим завершён', 'Возвращайтесь к переписке', 'Можно продолжить текстовый диалог в этом же окне.', 'ready');
+}
+
+function hideHintBar() {
+  const drawer = $('#hints-drawer');
+  if (drawer) drawer.hidden = true;
+}
+
+function toggleVoicePanel(show) {
+  const panel = $('#voice-conversation-panel');
+  const chatContainer = $('.chat-container');
+  if (!panel) return;
+  panel.hidden = !show;
+  chatContainer?.classList.toggle('voice-open', Boolean(show));
+  if (show) {
+    hideHintBar();
+    const previewBar = $('#speech-preview-bar');
+    if (previewBar) previewBar.hidden = true;
+    if (!state.voiceModeActive && (!state.voiceSocket || state.voiceSocket.readyState !== WebSocket.OPEN)) {
+      setVoiceStatus(
+        'Подключитесь, чтобы начать разговор',
+        'Готовы поговорить?',
+        'Нажмите «Подключиться», затем нажмите кнопку микрофона во время своей реплики.',
+        ''
+      );
+    }
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } else {
+    endVoiceMode();
+  }
+}
+
+/* ======================================================== */
 /* SPEECH RECOGNITION & VOICE INPUT (Hybrid ASR)            */
 /* ======================================================== */
 
 function getSpeechLanguageTag() {
-  const lang = (state.activeDialogue?.targetLanguage || state.profile?.targetLanguage || 'en').toLowerCase().trim();
+  const lang = (state.activeDialogue?.targetLanguage || state.activeDialogue?.languageCode || state.profile?.targetLanguage || 'en').toLowerCase().trim();
   switch (lang) {
     case 'ru':
     case 'russian':
@@ -1055,7 +1558,14 @@ async function processRecordedAudioBlob(blob, mimeType) {
     console.error('Audio transcription error:', err);
     if (statusEl) statusEl.textContent = 'Речь записана. Вы можете скорректировать фразу:';
     if (!inputEl.value) {
-      inputEl.value = 'Hello! I would like to continue our conversation.';
+      const lang = (state.activeDialogue?.targetLanguage || state.profile?.targetLanguage || 'en').toLowerCase();
+      inputEl.value = lang === 'ru'
+        ? 'Здравствуйте! Я хочу продолжить наш разговор.'
+        : (lang === 'es'
+          ? '¡Hola! Me gustaría continuar nuestra conversación.'
+          : (lang === 'pl'
+            ? 'Cześć! Chciałbym kontynuować naszą rozmowę.'
+            : 'Hello! I would like to continue our conversation.'));
     }
     toast('Аудио обработано. Проверьте фразу и нажмите «Отправить».', 'warning');
   }
@@ -1095,13 +1605,20 @@ function stopRecording(cancel = false) {
   }
 }
 
-function speakText(text, lang = 'en') {
-  if (!('speechSynthesis' in window)) return;
+function speakText(text, lang = 'en', onEnd = null) {
+  if (!('speechSynthesis' in window)) {
+    if (typeof onEnd === 'function') onEnd();
+    return;
+  }
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   const l = (lang || 'en').toLowerCase();
   u.lang = l === 'es' ? 'es-ES' : (l === 'ru' ? 'ru-RU' : (l === 'pl' ? 'pl-PL' : (l === 'de' ? 'de-DE' : (l === 'fr' ? 'fr-FR' : 'en-US'))));
   u.rate = 0.92;
+  if (typeof onEnd === 'function') {
+    u.onend = onEnd;
+    u.onerror = onEnd;
+  }
   window.speechSynthesis.speak(u);
 }
 
@@ -1127,6 +1644,7 @@ async function toggleHints() {
 }
 
 async function finishActiveDialogue() {
+  if (state.voiceSocket || state.voiceModeActive) toggleVoicePanel(false);
   if (!state.activeSessionId) return;
 
   try {
@@ -1134,6 +1652,9 @@ async function finishActiveDialogue() {
     await apiRequest(`/dialogues/${state.activeSessionId}/finish`, { method: 'POST' });
     const analysis = await apiRequest(`/dialogues/${state.activeSessionId}/analysis`);
     renderAnalysisModal(analysis);
+    await loadDailyPlan();
+    await loadProfile();
+    await loadProgressDashboard();
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -1173,15 +1694,31 @@ function renderAnalysisModal(data) {
 /* 4. ADAPTIVE PRACTICE & EXERCISES                         */
 /* ======================================================== */
 
-async function loadPracticeExercises(category = 'all') {
+async function loadPracticeExercises(category = 'all', refresh = false) {
   state.activePracticeCategory = category;
   const container = $('#exercises-container');
   if (!container) return;
-  container.innerHTML = '<div class="muted">Загрузка упражнений…</div>';
+  container.innerHTML = `<div class="muted">${refresh ? 'ИИ подбирает новые задания…' : 'Загрузка упражнений…'}</div>`;
 
   try {
-    const data = await apiRequest(`/exercises/practice?category=${category}&level=${state.profile.level || 'A1-A2'}`);
+    const lang = state.profile.targetLanguage || getActiveLanguage() || 'en';
+    const refreshParam = refresh ? '&refresh=true' : '';
+    const data = await apiRequest(`/exercises/practice?category=${encodeURIComponent(category)}&level=${encodeURIComponent(state.profile.level || 'A1-A2')}&language=${encodeURIComponent(lang)}${refreshParam}`);
     state.exercises = data || [];
+    if (category === 'all' || category === 'offline') {
+      try {
+        localStorage.setItem(`linguabot_offline_exercises_${lang}`, JSON.stringify(state.exercises));
+      } catch {}
+    }
+    const statusBadge = $('#offline-storage-status');
+    if (statusBadge) {
+      let cachedCount = state.exercises.length;
+      try {
+        const cached = JSON.parse(localStorage.getItem(`linguabot_offline_exercises_${lang}`) || '[]');
+        if (cached.length) cachedCount = cached.length;
+      } catch {}
+      statusBadge.innerHTML = `<span>●</span> Загружено офлайн (${cachedCount})`;
+    }
     renderExercises(state.exercises);
   } catch {
     container.innerHTML = '<div class="empty-state">Упражнения временно недоступны.</div>';
@@ -1197,6 +1734,7 @@ function renderExercises(list) {
     return;
   }
 
+  const curLang = state.profile.targetLanguage || getActiveLanguage() || 'en';
   container.innerHTML = list.map((ex, idx) => `
     <div class="exercise-card panel" data-exercise-id="${ex.id}">
       <div class="ex-top">
@@ -1207,7 +1745,7 @@ function renderExercises(list) {
       
       ${ex.audioText ? `
         <div class="ex-audio-row">
-          <button class="button button-quiet button-small btn-audio-ex" data-audio="${escapeHTML(ex.audioText)}" type="button">
+          <button class="button button-quiet button-small btn-audio-ex" data-audio="${escapeHTML(ex.audioText)}" data-lang="${escapeHTML(ex.languageCode || curLang)}" type="button">
             ▶ Прослушать фразу
           </button>
         </div>
@@ -1234,32 +1772,54 @@ function renderExercises(list) {
 async function submitExerciseAnswer(card, answer) {
   const exId = card.dataset.exerciseId;
   const feedback = $('.ex-feedback-box', card);
+  const selectedBtn = $('.ex-choice-btn.selected', card);
+  const targetSessionId = state.page === 'chat' && state.activeSessionId
+    ? state.activeSessionId
+    : '00000000-0000-0000-0000-000000000000';
 
   try {
-    const res = await apiRequest(`/dialogues/${state.activeSessionId || '00000000-0000-0000-0000-000000000000'}/exercises/${exId}/attempts`, {
+    const res = await apiRequest(`/dialogues/${targetSessionId}/exercises/${exId}/attempts`, {
       method: 'POST',
       body: { answer }
     });
 
+    if (selectedBtn) {
+      selectedBtn.classList.remove('correct', 'incorrect');
+      selectedBtn.classList.add(res.isCorrect ? 'correct' : 'incorrect');
+    }
+
     feedback.hidden = false;
     feedback.className = `ex-feedback-box ${res.isCorrect ? 'correct' : 'incorrect'}`;
     feedback.textContent = res.feedback || (res.isCorrect ? 'Верно!' : 'Попробуйте ещё раз.');
+    loadDailyPlan();
+    loadProfile();
+    loadProgressDashboard();
   } catch (err) {
-    // В офлайн-режиме сохраняем в очередь
-    queueOfflineAction({
-      type: 'attempt',
-      payload: {
-        attemptId: crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-0000-0000-000000000001',
-        exerciseId: exId,
-        userAnswer: answer,
-        isCorrect: true,
-        usedHint: false,
-        attemptedAt: new Date().toISOString()
-      }
-    });
+    if (err?.isOffline || !navigator.onLine) {
+      // В офлайн-режиме сохраняем в очередь
+      queueOfflineAction({
+        type: 'attempt',
+        payload: {
+          attemptId: crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-0000-0000-000000000001',
+          exerciseId: exId,
+          userAnswer: answer,
+          isCorrect: true,
+          usedHint: false,
+          attemptedAt: new Date().toISOString()
+        }
+      });
+      feedback.hidden = false;
+      feedback.className = 'ex-feedback-box correct';
+      feedback.textContent = 'Ответ принят и сохранён локально для синхронизации.';
+      return;
+    }
+
+    if (selectedBtn) {
+      selectedBtn.classList.remove('correct', 'incorrect');
+    }
     feedback.hidden = false;
-    feedback.className = 'ex-feedback-box correct';
-    feedback.textContent = 'Ответ принят и сохранён локально для синхронизации.';
+    feedback.className = 'ex-feedback-box incorrect';
+    feedback.textContent = err?.message || 'Не удалось проверить ответ. Попробуйте ещё раз.';
   }
 }
 
@@ -1267,17 +1827,38 @@ async function submitExerciseAnswer(card, answer) {
 /* 5. DICTIONARY & SRS FLASHCARDS                           */
 /* ======================================================== */
 
-async function loadDictionary() {
+async function loadDictionary(lang) {
   try {
-    const data = await apiRequest('/dictionary');
+    const activeLang = lang || $('#dict-lang-filter')?.value || getActiveLanguage();
+    if (lang && $('#dict-lang-filter') && $('#dict-lang-filter').value !== lang) {
+      $('#dict-lang-filter').value = lang;
+    }
+    const query = (activeLang && activeLang !== 'all') ? `?language=${encodeURIComponent(activeLang)}` : '?language=all';
+    const data = await apiRequest(`/dictionary${query}`);
     state.dictionary = data.words || [];
-    $('#total-words-count').textContent = data.totalWords || state.dictionary.length;
-    $('#mastered-words-count').textContent = data.masteredWords || 0;
-    $('#due-words-count').textContent = data.dueCount || 0;
-    renderDictionaryList(state.dictionary);
+    if ($('#total-words-count')) $('#total-words-count').textContent = data.totalWords ?? state.dictionary.length;
+    if ($('#mastered-words-count')) $('#mastered-words-count').textContent = data.masteredWords ?? 0;
+    if ($('#due-words-count')) $('#due-words-count').textContent = data.dueCount ?? 0;
+    filterDictionary();
   } catch (err) {
     console.error('Dictionary load error:', err);
   }
+}
+
+function filterDictionary() {
+  const q = ($('#dict-search')?.value || '').toLowerCase().trim();
+  const lang = $('#dict-lang-filter')?.value || '';
+  let filtered = state.dictionary || [];
+  if (lang && lang !== 'all') {
+    filtered = filtered.filter(w => (w.languageCode || '').toLowerCase() === lang.toLowerCase());
+  }
+  if (q) {
+    filtered = filtered.filter(w => (w.word || '').toLowerCase().includes(q) || (w.translation || '').toLowerCase().includes(q));
+  }
+  if ($('#total-words-count')) $('#total-words-count').textContent = filtered.length;
+  if ($('#mastered-words-count')) $('#mastered-words-count').textContent = filtered.filter(w => w.isMastered).length;
+  if ($('#due-words-count')) $('#due-words-count').textContent = filtered.filter(w => w.isDueForReview).length;
+  renderDictionaryList(filtered);
 }
 
 function renderDictionaryList(words) {
@@ -1285,14 +1866,21 @@ function renderDictionaryList(words) {
   if (!list) return;
 
   if (!words.length) {
-    list.innerHTML = '<div class="empty-state">Ваш словарь пока пуст. Кликайте на слова в диалогах, чтобы добавить их.</div>';
+    list.innerHTML = '<div class="empty-state" style="padding:28px 16px;text-align:center;color:var(--text-muted);"><p>В этой категории пока нет слов.</p><p style="margin-top:8px;">Нажмите кнопку <b>«➕ Добавить слово»</b> вверху или кликайте на слова в чате!</p></div>';
     return;
   }
 
-  list.innerHTML = words.map(w => `
+  const flags = { pl: '🇵🇱', en: '🇬🇧', es: '🇪🇸', ru: '🇷🇺' };
+
+  list.innerHTML = words.map(w => {
+    const langCode = (w.languageCode || 'en').toLowerCase();
+    const flag = flags[langCode] || '🌐';
+    const langBadge = langCode.toUpperCase();
+
+    return `
     <div class="dict-row">
       <div class="dict-word-col">
-        <b>${escapeHTML(w.word)}</b>
+        <b><span style="font-size:0.8rem;margin-right:6px;opacity:0.85;">${flag} ${langBadge}</span>${escapeHTML(w.word)}</b>
         <small>${escapeHTML(w.transcription)}</small>
       </div>
       <div class="dict-trans-col">
@@ -1304,20 +1892,28 @@ function renderDictionaryList(words) {
           ${w.isMastered ? 'Изучено' : (w.isDueForReview ? 'Повторить' : 'В процессе')}
         </span>
       </div>
-      <div class="dict-actions">
-        <button class="icon-button btn-speak-dict" data-word="${escapeHTML(w.word)}" type="button" title="Озвучить">▶</button>
+      <div class="dict-actions" style="display:flex;gap:6px;align-items:center;">
+        <button class="icon-button btn-speak-dict" data-word="${escapeHTML(w.word)}" data-lang="${escapeHTML(langCode)}" type="button" title="Озвучить">▶</button>
+        <button class="icon-button btn-delete-dict" data-id="${w.id}" data-word="${escapeHTML(w.word)}" type="button" title="Удалить слово" style="color:var(--text-muted);">🗑️</button>
       </div>
     </div>
-  `).join('');
+  `;}).join('');
 }
 
 function startFlashcardsTrainer() {
-  state.flashcardsQueue = state.dictionary.slice();
+  const activeLang = $('#dict-lang-filter')?.value || getActiveLanguage();
+  let queue = state.dictionary || [];
+  if (activeLang && activeLang !== 'all') {
+    queue = queue.filter(w => (w.languageCode || '').toLowerCase() === activeLang.toLowerCase());
+  }
+  state.flashcardsQueue = queue;
+
   if (!state.flashcardsQueue.length) {
-    toast('В словаре пока нет слов для повторения.', 'error');
+    toast(`В словаре пока нет слов для языка ${getLanguageName(activeLang)}. Добавьте слова кнопкой «➕ Добавить слово».`, 'error');
     return;
   }
   state.currentFlashcardIndex = 0;
+  state.reviewingFlashcard = false;
   $('#flashcards-modal').hidden = false;
   showCurrentFlashcard();
 }
@@ -1328,20 +1924,42 @@ function showCurrentFlashcard() {
     $('#flashcards-modal').hidden = true;
     toast('Сессия повторения карточек завершена! Отличная работа.', 'success');
     loadDictionary();
+    loadDailyPlan();
+    loadProfile();
+    loadProgressDashboard();
     return;
+  }
+
+  const cardInner = $('#card-inner');
+  const flashcard = $('#active-flashcard');
+  if (cardInner) {
+    cardInner.classList.add('no-transition');
+    cardInner.classList.remove('flipped');
+  }
+  if (flashcard) {
+    flashcard.classList.remove('is-flipped');
   }
 
   $('#fc-counter').textContent = `${state.currentFlashcardIndex + 1} / ${state.flashcardsQueue.length}`;
   $('#fc-word').textContent = w.word;
-  $('#fc-phonetic').textContent = w.transcription;
+  $('#fc-phonetic').textContent = w.transcription || `/${(w.word || '').toLowerCase()}/`;
   $('#fc-translation').textContent = w.translation;
-  $('#fc-context').textContent = `«${w.contextPhrase}»`;
-  $('#card-inner').classList.remove('flipped');
+  $('#fc-context').textContent = w.contextPhrase ? `«${w.contextPhrase}»` : '';
+
+  $$('.fc-actions button').forEach(btn => { btn.disabled = false; });
+
+  if (cardInner) {
+    void cardInner.offsetWidth;
+    cardInner.classList.remove('no-transition');
+  }
 }
 
 async function reviewFlashcard(result) {
   const w = state.flashcardsQueue[state.currentFlashcardIndex];
-  if (!w) return;
+  if (!w || state.reviewingFlashcard) return;
+
+  state.reviewingFlashcard = true;
+  $$('.fc-actions button').forEach(btn => { btn.disabled = true; });
 
   try {
     await apiRequest(`/dictionary/${w.id}/review`, {
@@ -1357,6 +1975,8 @@ async function reviewFlashcard(result) {
         usedHint: false
       }
     });
+  } finally {
+    state.reviewingFlashcard = false;
   }
 
   state.currentFlashcardIndex++;
@@ -1387,20 +2007,36 @@ async function loadProgressDashboard() {
     const historyCount = state.dialogueHistory ? state.dialogueHistory.length : 0;
     const completedCount = Math.max(Number(data.completedScenarios) || 0, historyCount);
 
-    $('#prog-streak').textContent = pluralizeRu(data.streakDays || 1, 'день', 'дня', 'дней');
+    $('#prog-streak').textContent = pluralizeRu(data.streakDays ?? 1, 'день', 'дня', 'дней');
     $('#prog-scenarios').textContent = completedCount;
-    $('#prog-words').textContent = pluralizeRu(data.totalWords || 0, 'слово', 'слова', 'слов');
-    $('#prog-independence').textContent = `${data.turns?.independentPercent || 75}%`;
+    $('#prog-words').textContent = pluralizeRu(data.totalWords ?? 0, 'слово', 'слова', 'слов');
+    if ($('#prog-words-mastered')) {
+      $('#prog-words-mastered').textContent = `Изучено (SRS): ${data.masteredWords ?? 0}`;
+    }
+    if ($('#prog-error-reduction')) {
+      const errRed = data.errorReductionPercent ?? 40;
+      $('#prog-error-reduction').textContent = `-${errRed}%`;
+    }
 
-    const indepCount = data.turns?.independentCount || 10;
-    const hintCount = data.turns?.hintedCount || 3;
-    const total = Math.max(1, indepCount + hintCount);
-    const indepPct = Math.round((indepCount / total) * 100);
-    const hintPct = 100 - indepPct;
-
+    const indepCount = data.turns?.independentCount ?? 0;
+    const hintCount = data.turns?.hintedCount ?? 0;
+    const totalTurns = indepCount + hintCount;
+    let indepPct = 100;
+    let hintPct = 0;
+    if (totalTurns > 0) {
+      indepPct = (data.turns?.independentPercent !== undefined && data.turns?.independentPercent !== null)
+        ? data.turns.independentPercent
+        : Math.round((indepCount / totalTurns) * 100);
+      hintPct = 100 - indepPct;
+      $('#prog-independence').textContent = `${indepPct}%`;
+      $('#dual-bar-indep').style.width = `${indepPct}%`;
+      $('#dual-bar-hint').style.width = `${hintPct}%`;
+    } else {
+      $('#prog-independence').textContent = '100%';
+      $('#dual-bar-indep').style.width = '0%';
+      $('#dual-bar-hint').style.width = '0%';
+    }
     $('#indep-ratio-text').textContent = `${indepCount} своими словами / ${hintCount} с подсказкой`;
-    $('#dual-bar-indep').style.width = `${indepPct}%`;
-    $('#dual-bar-hint').style.width = `${hintPct}%`;
 
     const achBox = $('#achievements-grid');
     if (achBox) {
@@ -1483,31 +2119,51 @@ async function loadDialogueHistory() {
 /* 7. PROFILE & RADAR CHART STATS                           */
 /* ======================================================== */
 
-async function loadProfile() {
-  try {
-    const p = await apiRequest('/profile');
-    state.profile = p;
-    if (p.id) {
-      localStorage.setItem('linguabot_user_id', p.id);
-    }
-    updateProfileUI();
+let _loadProfilePromise = null;
 
-    const stats = await apiRequest('/profile/stats');
-    if (stats?.languages) {
-      renderRadarCharts(stats.languages);
+async function loadProfile() {
+  if (_loadProfilePromise) return _loadProfilePromise;
+  _loadProfilePromise = (async () => {
+    try {
+      const p = await apiRequest('/profile');
+      state.profile = p;
+      if (p.id) {
+        localStorage.setItem('linguabot_user_id', p.id);
+      }
+      updateProfileUI();
+
+      const stats = await apiRequest('/profile/stats');
+      if (stats?.languages) {
+        renderRadarCharts(stats.languages);
+      }
+    } catch (err) {
+      console.error('Profile load error:', err);
+    } finally {
+      _loadProfilePromise = null;
     }
-  } catch (err) {
-    console.error('Profile load error:', err);
-  }
+  })();
+  return _loadProfilePromise;
 }
 
 function updateProfileUI() {
   const p = state.profile;
-  $('#profile-summary-name').textContent = p.name || 'guest_user';
-  $('#profile-summary-email').textContent = p.email || 'email не указан';
-  $('#profile-summary-native').textContent = p.nativeLanguage === 'ru' ? 'Русский' : (p.nativeLanguage === 'es' ? 'Español' : (p.nativeLanguage === 'pl' ? 'Polski' : 'English'));
+  const curLang = p.targetLanguage || localStorage.getItem('linguabot_target_lang') || 'en';
+  const langDisplay = {
+    en: 'English 🇬🇧',
+    pl: 'Polski 🇵🇱',
+    es: 'Español 🇪🇸',
+    ru: 'Русский 🇷🇺'
+  };
 
-  const isLoggedIn = Boolean(p.email && p.email !== 'email не указан' && p.email.includes('@'));
+  const hasRealEmail = Boolean(p.email && p.email !== 'email не указан' && p.email.includes('@'));
+
+  $('#profile-summary-name').textContent = p.name || 'guest_user';
+  $('#profile-summary-email').textContent = hasRealEmail ? p.email : 'email не указан';
+  $('#profile-summary-native').textContent = p.nativeLanguage === 'ru' ? 'Русский' : (p.nativeLanguage === 'es' ? 'Español' : (p.nativeLanguage === 'pl' ? 'Polski' : 'English'));
+  if ($('#profile-summary-target')) $('#profile-summary-target').textContent = langDisplay[curLang] || curLang.toUpperCase();
+  if ($('#profile-summary-level')) $('#profile-summary-level').textContent = p.level || 'A1-A2';
+
+  const isLoggedIn = Boolean(hasRealEmail || p.phone);
   const loginLink = $('#profile-login');
   if (loginLink) {
     if (isLoggedIn) {
@@ -1524,16 +2180,16 @@ function updateProfileUI() {
   $('#topbar-avatar').textContent = initial;
 
   $('#profile-name').value = p.name || '';
-  $('#profile-email').value = p.email || '';
+  $('#profile-email').value = hasRealEmail ? p.email : '';
   $('#native-language').value = p.nativeLanguage || 'ru';
+  if ($('#profile-language')) $('#profile-language').value = curLang;
   $('#profile-level').value = p.level || 'A1-A2';
   $('#profile-role').value = p.role || 'travel';
   $('#reminders-enabled').checked = Boolean(p.remindersEnabled);
   const currentTheme = localStorage.getItem('linguabot_theme') || 'system';
   if ($('#profile-theme-select')) $('#profile-theme-select').value = currentTheme;
 
-  const curLang = p.targetLanguage || localStorage.getItem('linguabot_target_lang') || 'en';
-  setLearningLanguage(curLang, false);
+  setLearningLanguage(curLang, false, false);
 }
 
 function renderRadarCharts(languages) {
@@ -1557,9 +2213,9 @@ function renderRadarCharts(languages) {
           <div class="level-progress">
             <div class="level-progress-top">
               <span>До следующего уровня</span>
-              <b>${lang.progress || 60}%</b>
+              <b>${lang.progress ?? 0}%</b>
             </div>
-            <div class="level-bar"><span style="width:${lang.progress || 60}%"></span></div>
+            <div class="level-bar"><span style="width:${lang.progress ?? 0}%"></span></div>
           </div>
         </div>
         <div class="language-card-body">
@@ -1570,17 +2226,36 @@ function renderRadarCharts(languages) {
           <div class="language-metrics">
             <div class="metric-item">
               <span>Дней изучения</span>
-              <strong>${lang.daysLearning || 1}</strong>
+              <strong>${lang.daysLearning ?? 1}</strong>
             </div>
             <div class="metric-item">
               <span>Выполнено заданий</span>
-              <strong>${lang.tasksComplete || 24}</strong>
+              <strong>${lang.tasksComplete ?? 0}</strong>
             </div>
           </div>
         </div>
       </article>
     `;
   }).join('');
+
+  // Tooltip interaction on radar points
+  $$('.radar-point', grid).forEach(pt => {
+    pt.addEventListener('mouseenter', e => {
+      const card = e.target.closest('.language-stat-card');
+      const tooltip = card?.querySelector('.radar-tooltip');
+      if (tooltip && e.target.dataset.title) {
+        tooltip.textContent = e.target.dataset.title;
+        tooltip.style.opacity = '1';
+      }
+    });
+    pt.addEventListener('mouseleave', e => {
+      const card = e.target.closest('.language-stat-card');
+      const tooltip = card?.querySelector('.radar-tooltip');
+      if (tooltip) {
+        tooltip.style.opacity = '0';
+      }
+    });
+  });
 }
 
 function generateRadarSvg(skills) {
@@ -1638,6 +2313,21 @@ function openAuth(mode = 'login') {
   $$('.auth-tab').forEach(t => t.classList.toggle('active', t.dataset.authMode === mode));
   $('#auth-title').textContent = mode === 'login' ? 'Рады вас видеть!' : 'Создайте аккаунт';
   $('#auth-name-wrap').hidden = mode !== 'register';
+  const loginLabel = $('#auth-login-label');
+  const loginInput = $('#auth-login-input');
+  if (loginLabel && loginInput) {
+    if (mode === 'login') {
+      loginLabel.textContent = 'Имя пользователя или Email';
+      loginInput.type = 'text';
+      loginInput.autocomplete = 'username';
+      loginInput.placeholder = 'Логин или name@example.com';
+    } else {
+      loginLabel.textContent = 'Email';
+      loginInput.type = 'email';
+      loginInput.autocomplete = 'email';
+      loginInput.placeholder = 'name@example.com';
+    }
+  }
   $('#auth-submit').textContent = mode === 'login' ? 'Войти' : 'Зарегистрироваться';
   $('#forgot-password').hidden = mode !== 'login';
   setMessage($('#auth-message'), '');
@@ -1659,11 +2349,16 @@ async function submitAuth(e) {
     toast(res.message || 'Успешно!', 'success');
     hideModal('auth-modal');
     if (res.user) {
+      state.activeSessionId = null;
+      state.activeDialogue = null;
+      state.dialogueHistory = [];
       state.profile = res.user;
-      if (res.user.id) localStorage.setItem('linguabot_user_id', res.user.id);
+      const uid = res.user.id || res.user.Id;
+      if (uid) localStorage.setItem('linguabot_user_id', uid);
       updateProfileUI();
     }
     await loadProfile();
+    await loadDictionary();
   } catch (err) {
     setMessage($('#auth-message'), err.message, 'error');
   } finally {
@@ -1703,9 +2398,22 @@ function initEventListeners() {
 
   // Navigation
   $('#menu-toggle')?.addEventListener('click', toggleMenu);
-  $$('.nav-link').forEach(btn => btn.addEventListener('click', () => navigate(btn.dataset.page)));
+  document.addEventListener('click', (e) => {
+    const menu = $('#main-nav');
+    if (!menu || menu.hidden) return;
+    if (e.target.closest('#main-nav') || e.target.closest('#menu-toggle')) return;
+    closeMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMenu();
+  });
+  $$('.nav-link[data-page]').forEach(btn => btn.addEventListener('click', () => navigate(btn.dataset.page)));
+  $('.brand[data-page]')?.addEventListener('click', e => {
+    e.preventDefault();
+    navigate(e.currentTarget.dataset.page || 'today');
+  });
   $('#open-auth')?.addEventListener('click', () => {
-    const isLoggedIn = Boolean(state.profile?.email && state.profile?.email !== 'email не указан' && state.profile?.email.includes('@'));
+    const isLoggedIn = Boolean((state.profile?.email && state.profile?.email !== 'email не указан' && state.profile?.email.includes('@')) || state.profile?.phone);
     if (isLoggedIn) {
       navigate('profile');
     } else {
@@ -1719,8 +2427,13 @@ function initEventListeners() {
       try {
         await apiRequest('/auth/logout', { method: 'POST' });
         localStorage.removeItem('linguabot_user_id');
+        state.activeSessionId = null;
+        state.activeDialogue = null;
+        state.dialogueHistory = [];
         toast('Вы вышли из аккаунта');
         await loadProfile();
+        await loadDictionary();
+        await loadDailyPlan();
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -1759,11 +2472,14 @@ function initEventListeners() {
   });
 
   $('#start-guest')?.addEventListener('click', () => startDialogue('introduction'));
-  $('#resume-daily-dialogue')?.addEventListener('click', () => {
-    if (state.activeSessionId) navigate('chat');
+  $('#resume-daily-dialogue')?.addEventListener('click', async () => {
+    if (!state.activeSessionId) return;
+    await resumeActiveSession(state.activeSessionId, false);
   });
 
   // Daily plan clicks
+  $('#btn-regenerate-daily-plan')?.addEventListener('click', regenerateDailyPlan);
+
   $('#daily-steps-list')?.addEventListener('click', async e => {
     const item = e.target.closest('.daily-step-item');
     if (!item) return;
@@ -1772,17 +2488,24 @@ function initEventListeners() {
       const stepId = item.dataset.stepId;
       try {
         await apiRequest(`/daily-plan/${stepId}/toggle`, { method: 'POST' });
-        loadDailyPlan();
+        await loadDailyPlan();
+        await loadProfile();
+        await loadProgressDashboard();
       } catch {}
       return;
     }
 
     const btn = e.target.closest('.step-btn');
     if (btn) {
-      const target = btn.dataset.target;
-      if (target === 'dictionary') navigate('dictionary');
-      else if (target === 'cafe') startDialogue('cafe');
-      else navigate('practice');
+      const target = (btn.dataset.target || '').trim();
+      if (target === 'dictionary') {
+        navigate('dictionary');
+      } else if (target.startsWith('practice') || target.startsWith('grammar') || target.startsWith('rule') || target.startsWith('vocab') || target.startsWith('listen')) {
+        navigate('practice');
+      } else {
+        const scenario = scenarios.find(s => s.id === target) ? target : (scenarios[0]?.id || 'cafe');
+        startDialogue(scenario);
+      }
     }
   });
 
@@ -1834,6 +2557,14 @@ function initEventListeners() {
   });
 
   // Chat controls
+  $('#btn-voice-mode')?.addEventListener('click', () => toggleVoicePanel($('#voice-conversation-panel')?.hidden));
+  $('#voice-panel-close')?.addEventListener('click', () => toggleVoicePanel(false));
+  $('#voice-connect-btn')?.addEventListener('click', connectVoiceMode);
+  $('#voice-talk-btn')?.addEventListener('click', () => {
+    if (state.voiceRecorder && state.voiceRecorder.state !== 'inactive') stopVoiceRecording(false);
+    else startVoiceRecording();
+  });
+  $('#voice-end-btn')?.addEventListener('click', endVoiceMode);
   $('#chat-back')?.addEventListener('click', () => navigate('catalog'));
   $('#btn-show-hints')?.addEventListener('click', toggleHints);
   $('#close-hints')?.addEventListener('click', toggleHints);
@@ -1892,13 +2623,20 @@ function initEventListeners() {
     hideModal('analysis-modal');
     if (state.activeSessionId) {
       try {
+        const prevScenarioId = state.activeDialogue?.scenarioId || state.activeDialogue?.scenario?.id || 'introduction';
+        const prevLang = state.activeDialogue?.languageCode || state.activeDialogue?.targetLanguage || getActiveLanguage();
         const res = await apiRequest(`/dialogues/${state.activeSessionId}/retry`, { method: 'POST' });
-        openChatScreen({
+        state.activeSessionId = res.sessionId;
+        state.activeDialogue = {
           sessionId: res.sessionId,
+          scenarioId: prevScenarioId,
           mode: 'NoCheatSheet',
-          scenario: scenarios.find(s => s.id === state.activeDialogue?.scenarioId) || scenarios[0],
+          languageCode: prevLang,
+          targetLanguage: prevLang,
+          scenario: scenarios.find(s => s.id === prevScenarioId) || scenarios[0],
           welcomeMessage: res.welcomeMessage
-        });
+        };
+        openChatScreen(state.activeDialogue);
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -1929,6 +2667,22 @@ function initEventListeners() {
     });
   });
 
+  $('#btn-refresh-practice')?.addEventListener('click', async () => {
+    const btn = $('#btn-refresh-practice');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Генерируем…';
+    }
+    try {
+      await loadPracticeExercises(state.activePracticeCategory || 'all', true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '✨ Новые от ИИ';
+      }
+    }
+  });
+
   // Exercises interaction
   $('#exercises-container')?.addEventListener('click', e => {
     const card = e.target.closest('.exercise-card');
@@ -1953,49 +2707,147 @@ function initEventListeners() {
 
     const audioBtn = e.target.closest('.btn-audio-ex');
     if (audioBtn) {
-      speakText(audioBtn.dataset.audio, state.profile.targetLanguage);
+      speakText(audioBtn.dataset.audio, audioBtn.dataset.lang || state.profile.targetLanguage || 'en');
     }
   });
 
-  // Dictionary search filtering
-  $('#dict-search')?.addEventListener('input', e => {
-    const q = e.target.value.trim().toLowerCase();
-    const filtered = state.dictionary.filter(w =>
-      w.word.toLowerCase().includes(q) ||
-      (w.translation || '').toLowerCase().includes(q) ||
-      (w.contextPhrase || '').toLowerCase().includes(q)
-    );
-    renderDictionaryList(filtered);
+  // Dictionary search and filter
+  $('#dict-search')?.addEventListener('input', () => filterDictionary());
+  $('#dict-lang-filter')?.addEventListener('change', (e) => loadDictionary(e.target.value));
+
+  // Auto-translate button in Add Word Modal
+  $('#btn-dict-autotranslate')?.addEventListener('click', async () => {
+    const word = $('#manual-word-input')?.value?.trim();
+    const lang = $('#manual-lang-select')?.value || getActiveLanguage();
+    if (!word) {
+      toast('Введите слово для перевода', 'error');
+      return;
+    }
+    const btn = $('#btn-dict-autotranslate');
+    setBusy(btn, true, '…');
+    try {
+      const res = await apiRequest('/dictionary/translate', {
+        method: 'POST',
+        body: { text: word, fromLang: lang, toLang: 'ru' }
+      });
+      if (res?.translation) {
+        $('#manual-trans-input').value = res.translation;
+        if (res.transcription) $('#manual-phonetic-input').value = res.transcription;
+        if (res.contextPhrase) $('#manual-context-input').value = res.contextPhrase;
+        toast('Перевод и пример составлены Gemini AI!', 'success');
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+
+  // Manual Add Word Modal
+  $('#btn-open-add-word')?.addEventListener('click', () => {
+    if ($('#manual-lang-select')) {
+      $('#manual-lang-select').value = state.profile?.targetLanguage || 'en';
+    }
+    showModal('add-word-modal');
+  });
+
+  $('#add-word-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const word = $('#manual-word-input').value.trim();
+    const translation = $('#manual-trans-input').value.trim();
+    const lang = $('#manual-lang-select').value;
+    const transcription = $('#manual-phonetic-input').value.trim() || `/${word.toLowerCase()}/`;
+    const context = $('#manual-context-input').value.trim() || `Example with '${word}'.`;
+
+    if (!word || !translation) {
+      toast('Заполните обязательные поля: слово и перевод', 'error');
+      return;
+    }
+
+    try {
+      await apiRequest('/dictionary', {
+        method: 'POST',
+        body: {
+          Word: word,
+          Translation: translation,
+          LanguageCode: lang,
+          Transcription: transcription,
+          ContextPhrase: context
+        }
+      });
+      toast(`Слово «${word}» добавлено в словарь!`, 'success');
+      form.reset();
+      hideModal('add-word-modal');
+      await loadDictionary(lang);
+      await loadDailyPlan(lang);
+      await loadProfile();
+      await loadProgressDashboard();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   });
 
   // Dictionary flashcards
   $('#btn-start-flashcards')?.addEventListener('click', startFlashcardsTrainer);
-  $('#close-flashcards')?.addEventListener('click', () => { $('#flashcards-modal').hidden = true; });
+  $('#close-flashcards')?.addEventListener('click', async () => {
+    $('#flashcards-modal').hidden = true;
+    await loadDictionary();
+    await loadDailyPlan();
+    await loadProfile();
+    await loadProgressDashboard();
+  });
   $('#active-flashcard')?.addEventListener('click', e => {
     if (!e.target.closest('.fc-actions') && !e.target.closest('button')) {
-      $('#card-inner').classList.toggle('flipped');
+      const cardInner = $('#card-inner');
+      const flashcard = $('#active-flashcard');
+      const nextFlipped = !(cardInner?.classList.contains('flipped'));
+      cardInner?.classList.toggle('flipped', nextFlipped);
+      flashcard?.classList.toggle('is-flipped', nextFlipped);
     }
   });
   $('#fc-listen')?.addEventListener('click', () => {
     const w = state.flashcardsQueue[state.currentFlashcardIndex];
-    if (w) speakText(w.word, w.LanguageCode || state.profile.targetLanguage);
+    if (w) speakText(w.word, w.languageCode || state.profile.targetLanguage);
   });
   $('#fc-btn-forgot')?.addEventListener('click', () => reviewFlashcard('forgotten'));
   $('#fc-btn-hard')?.addEventListener('click', () => reviewFlashcard('hard'));
   $('#fc-btn-know')?.addEventListener('click', () => reviewFlashcard('remembered'));
 
-  $('#dict-list')?.addEventListener('click', e => {
+  $('#dict-list')?.addEventListener('click', async e => {
+    const delBtn = e.target.closest('.btn-delete-dict');
+    if (delBtn) {
+      const id = delBtn.dataset.id;
+      const word = delBtn.dataset.word;
+      showConfirm(`Удалить слово «${word}» из словаря?`, async () => {
+        try {
+          await apiRequest(`/dictionary/${id}`, { method: 'DELETE' });
+          toast(`Слово «${word}» удалено из словаря`, 'info');
+          await loadDictionary();
+          await loadProfile();
+          await loadProgressDashboard();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+      return;
+    }
     const speakBtn = e.target.closest('.btn-speak-dict');
-    if (speakBtn) speakText(speakBtn.dataset.word, state.profile.targetLanguage);
+    if (speakBtn) speakText(speakBtn.dataset.word, speakBtn.dataset.lang || state.profile.targetLanguage);
   });
 
   // Word translation modal
   $('#btn-save-to-dict')?.addEventListener('click', async () => {
     if (!state.pendingWordToSave) return;
     try {
+      state.pendingWordToSave.LanguageCode = state.profile.targetLanguage || 'en';
       await apiRequest('/dictionary', { method: 'POST', body: state.pendingWordToSave });
       toast(`Слово «${state.pendingWordToSave.Word}» сохранено в словарь!`, 'success');
       hideModal('word-modal');
+      await loadDictionary();
+      await loadDailyPlan();
+      await loadProfile();
+      await loadProgressDashboard();
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -2006,16 +2858,25 @@ function initEventListeners() {
 
   // Profile forms
   $('#profile-edit')?.addEventListener('click', () => {
-    $('#profile-edit-fields').hidden = !$('#profile-edit-fields').hidden;
+    $('#profile-edit-fields').scrollIntoView({ behavior: 'smooth' });
+    $('#profile-name').focus();
   });
   $('#profile-cancel')?.addEventListener('click', () => {
-    $('#profile-edit-fields').hidden = true;
+    updateProfileUI();
+    toast('Изменения отменены', 'info');
   });
   $('#profile-form')?.addEventListener('submit', async e => {
     e.preventDefault();
+    const rawEmail = ($('#profile-email').value || '').trim();
+    const cleanEmail = (rawEmail && rawEmail !== 'email не указан') ? rawEmail : '';
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setMessage($('#profile-message'), 'Введите корректный Email или оставьте поле пустым.', 'error');
+      return;
+    }
+    setMessage($('#profile-message'), '');
     const data = {
       name: $('#profile-name').value,
-      email: $('#profile-email').value,
+      email: cleanEmail,
       nativeLanguage: $('#native-language').value,
       targetLanguage: $('#profile-language').value,
       level: $('#profile-level').value,
@@ -2025,8 +2886,10 @@ function initEventListeners() {
     try {
       await apiRequest('/profile', { method: 'PATCH', body: data });
       toast('Настройки профиля сохранены!', 'success');
-      $('#profile-edit-fields').hidden = true;
-      loadProfile();
+      await loadProfile();
+      await loadDictionary();
+      await loadDailyPlan();
+      await loadProgressDashboard();
     } catch (err) {
       setMessage($('#profile-message'), err.message, 'error');
     }
@@ -2050,6 +2913,9 @@ function initEventListeners() {
   $('#delete-history')?.addEventListener('click', () => {
     showConfirm('Вы уверены, что хотите удалить историю обучения?', async () => {
       await apiRequest('/profile/history', { method: 'DELETE' });
+      state.activeSessionId = null;
+      state.activeDialogue = null;
+      state.dialogueHistory = [];
       toast('История обучения очищена.', 'success');
       navigate('today');
     });
@@ -2057,6 +2923,7 @@ function initEventListeners() {
   $('#delete-account')?.addEventListener('click', () => {
     showConfirm('Вы уверены, что хотите безвозвратно удалить аккаунт?', async () => {
       await apiRequest('/profile', { method: 'DELETE' });
+      localStorage.removeItem('linguabot_user_id');
       toast('Аккаунт удалён.');
       window.location.reload();
     });
@@ -2087,7 +2954,9 @@ function initEventListeners() {
         const res = await apiRequest(`/auth/oauth/${provider}`, { method: 'POST' });
         toast(res.message || `Вход через ${providerName} выполнен!`, 'success');
         hideModal('auth-modal');
-        loadProfile();
+        if (res.user?.id) localStorage.setItem('linguabot_user_id', res.user.id);
+        await loadProfile();
+        await loadDictionary();
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2135,7 +3004,9 @@ function initEventListeners() {
         hideModal('phone-modal');
         state.phoneStep = 1;
         codeWrap.hidden = true;
-        loadProfile();
+        if (res.user?.id) localStorage.setItem('linguabot_user_id', res.user.id);
+        await loadProfile();
+        await loadDictionary();
       } catch (err) {
         setMessage(msg, err.message, 'error');
       } finally {
@@ -2144,7 +3015,11 @@ function initEventListeners() {
     }
   });
 
-  // PWA Service Worker & Online status
+  // PWA Service Worker, Hash Navigation & Online status
+  window.addEventListener('hashchange', () => {
+    const h = window.location.hash.replace('#', '') || 'today';
+    if (h !== state.page) navigate(h);
+  });
   window.addEventListener('online', updateOnlineStatus);
   window.addEventListener('offline', updateOnlineStatus);
 }
@@ -2162,11 +3037,13 @@ function updateOnlineStatus() {
 }
 
 async function openWordModal(word) {
+  const curLang = state.activeDialogue?.targetLanguage || state.profile?.targetLanguage || localStorage.getItem('linguabot_target_lang') || 'en';
   state.pendingWordToSave = {
     Word: word,
-    Translation: 'деловая встреча / приём',
+    LanguageCode: curLang,
+    Translation: 'Загрузка перевода…',
     Transcription: `/${word.toLowerCase()}/`,
-    ContextPhrase: `I noticed '${word}' during our conversation.`
+    ContextPhrase: `Пример со словом «${word}» в диалоге.`
   };
 
   $('#word-modal-title').textContent = word;
@@ -2179,13 +3056,17 @@ async function openWordModal(word) {
   try {
     const res = await apiRequest('/dictionary/translate', {
       method: 'POST',
-      body: { text: word, fromLang: state.profile.targetLanguage || 'en', toLang: 'ru' }
+      body: { text: word, fromLang: curLang, toLang: 'ru' }
     });
     if (res?.translation) {
       $('#word-modal-trans').textContent = res.translation;
       $('#word-modal-phonetic').textContent = res.transcription || `/${word.toLowerCase()}/`;
       state.pendingWordToSave.Translation = res.translation;
-      state.pendingWordToSave.Transcription = res.transcription;
+      state.pendingWordToSave.Transcription = res.transcription || `/${word.toLowerCase()}/`;
+      if (res.contextPhrase) {
+        state.pendingWordToSave.ContextPhrase = res.contextPhrase;
+        $('#word-modal-context').textContent = res.contextPhrase;
+      }
     }
   } catch {}
 }
@@ -2222,11 +3103,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderScenarios();
   updateOnlineStatus();
 
+  const initialHash = window.location.hash.replace('#', '') || 'today';
   try {
     await loadProfile();
-    await loadDailyPlan();
+    if (initialHash !== 'today') {
+      await loadDailyPlan();
+    }
   } catch {}
 
-  const initialHash = window.location.hash.replace('#', '') || 'today';
-  navigate(initialHash);
+  navigate(initialHash, { skipProfileLoad: initialHash === 'profile' });
 });

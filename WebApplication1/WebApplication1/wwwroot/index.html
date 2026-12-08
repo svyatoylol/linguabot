@@ -6,11 +6,12 @@
   <meta name="theme-color" content="#4d76f6">
   <meta name="description" content="LinguaBot — интеллектуальный ИИ-тренер для изучения иностранных языков через диалоги и адаптивную практику.">
   <title>LinguaBot — ИИ-тренер иностранных языков</title>
+  <link rel="icon" type="image/png" href="/icon-192.png">
   <link rel="manifest" href="/manifest.json">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=10">
+  <link rel="stylesheet" href="/styles.css?v=20">
   <script>
     (function() {
       try {
@@ -92,10 +93,13 @@
             <div class="daily-checklist-card panel">
               <div class="daily-header">
                 <div>
-                  <span class="section-kicker">ПЛАН ДНЯ (5–15 МИНУТ)</span>
+                  <span class="section-kicker">ПЛАН ДНЯ (5–20 МИНУТ)</span>
                   <h3>Шаги сегодняшнего прогресса</h3>
                 </div>
-                <div class="daily-goal-pill" id="daily-goal-pill">15 / 20 мин</div>
+                <div class="daily-header-actions" style="display:flex;align-items:center;gap:8px;">
+                  <button class="button button-quiet button-small" id="btn-regenerate-daily-plan" type="button" title="Составить персональный план с Gemini AI">✨ План от Gemini</button>
+                  <div class="daily-goal-pill" id="daily-goal-pill">0 / 20 мин</div>
+                </div>
               </div>
               <div class="daily-steps-list" id="daily-steps-list">
                 <!-- Injected via JS -->
@@ -232,6 +236,9 @@
               </div>
             </div>
             <div class="chat-actions">
+              <button class="button button-outline voice-mode-open" id="btn-voice-mode" type="button" title="Начать голосовой разговор с LinguaBot">
+                <span aria-hidden="true">🎙</span> Голосовой режим
+              </button>
               <button class="button button-outline" id="btn-show-hints" type="button" title="Получить опорные слова и пример фразы">
                 <span>💡</span> Подсказка
               </button>
@@ -259,6 +266,34 @@
           <div class="chat-messages" id="chat-messages" role="log" aria-live="polite">
             <!-- Messages added here -->
           </div>
+
+          <!-- Real-time voice conversation panel -->
+          <section class="voice-conversation-panel" id="voice-conversation-panel" hidden aria-label="Голосовой диалог с LinguaBot">
+            <div class="voice-panel-heading">
+              <div>
+                <span class="section-kicker">ГОЛОСОВАЯ ПРАКТИКА</span>
+                <h3>Разговор с LinguaBot</h3>
+                <p id="voice-call-status" role="status">Подключитесь, чтобы начать разговор</p>
+              </div>
+              <button class="icon-button" id="voice-panel-close" type="button" aria-label="Закрыть голосовой режим">×</button>
+            </div>
+            <div class="voice-stage" id="voice-stage">
+              <div class="voice-orb" id="voice-orb"><span class="voice-orb-core"></span></div>
+              <div class="voice-stage-title" id="voice-stage-title">Готовы поговорить?</div>
+              <div class="voice-stage-subtitle" id="voice-stage-subtitle">Нажмите «Подключиться», затем нажмите кнопку микрофона во время своей реплики.</div>
+            </div>
+            <div class="voice-transcript" id="voice-transcript" aria-live="polite">
+              <div class="voice-transcript-empty" id="voice-transcript-empty">Здесь появятся ваши реплики и ответы LinguaBot</div>
+            </div>
+            <div class="voice-controls">
+              <button class="button button-outline" id="voice-connect-btn" type="button">Подключиться</button>
+              <button class="voice-talk-btn" id="voice-talk-btn" type="button" disabled>
+                <span aria-hidden="true">🎙</span><span id="voice-talk-label">Говорить</span>
+              </button>
+              <button class="button button-danger" id="voice-end-btn" type="button" disabled>Завершить</button>
+            </div>
+            <div class="voice-panel-note">Голосовые реплики обрабатываются по очереди и автоматически сохраняются в историю текущего диалога.</div>
+          </section>
 
           <!-- ASR speech preview and editing bar -->
           <div class="speech-preview-bar" id="speech-preview-bar" hidden>
@@ -297,6 +332,7 @@
           </div>
           <div class="practice-heading-actions">
             <span class="offline-badge" id="offline-storage-status"><span>●</span> Загружено офлайн (15)</span>
+            <button class="button button-quiet button-small" id="btn-refresh-practice" type="button">✨ Новые от ИИ</button>
           </div>
         </div>
 
@@ -324,6 +360,7 @@
             <p class="muted">Слова, сохраненные из реальных диалогов. Статус «Изучено» подтверждается ответом без подсказки при отложенном повторении.</p>
           </div>
           <div class="dict-heading-actions">
+            <button class="button button-outline" id="btn-open-add-word" type="button">➕ Добавить слово</button>
             <button class="button button-primary" id="btn-start-flashcards" type="button">🎴 Тренажёр карточек</button>
           </div>
         </div>
@@ -361,6 +398,13 @@
         <div class="dict-table-wrap panel">
           <div class="dict-toolbar">
             <input type="search" id="dict-search" placeholder="Поиск по словарю..." aria-label="Поиск слов">
+            <select id="dict-lang-filter" class="form-select" aria-label="Фильтр по языку" style="max-width:160px;padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:0.875rem;">
+              <option value="en">🇬🇧 English</option>
+              <option value="pl">🇵🇱 Polski</option>
+              <option value="es">🇪🇸 Español</option>
+              <option value="ru">🇷🇺 Русский</option>
+              <option value="all">🌐 Все языки</option>
+            </select>
             <div class="dict-counts">
               <span>Всего слов: <b id="total-words-count">5</b></span>
               <span>Изучено: <b id="mastered-words-count">2</b></span>
@@ -390,28 +434,36 @@
             <span class="metric-icon">🔥</span>
             <div>
               <span class="small muted">Дней подряд (Streak)</span>
-              <h2 id="prog-streak">3 дня</h2>
+              <h2 id="prog-streak">1 день</h2>
             </div>
           </div>
           <div class="metric-card panel">
             <span class="metric-icon">💬</span>
             <div>
               <span class="small muted">Завершенных диалогов</span>
-              <h2 id="prog-scenarios">4</h2>
+              <h2 id="prog-scenarios">0</h2>
             </div>
           </div>
           <div class="metric-card panel">
             <span class="metric-icon">📚</span>
             <div>
-              <span class="small muted">Выученных слов</span>
-              <h2 id="prog-words">18 слов</h2>
+              <span class="small muted">Слов в словаре</span>
+              <h2 id="prog-words">0 слов</h2>
+              <small class="muted" id="prog-words-mastered" style="display:block;font-size:10px;margin-top:2px;">Изучено (SRS): 0</small>
             </div>
           </div>
           <div class="metric-card panel">
             <span class="metric-icon">🎯</span>
             <div>
               <span class="small muted">Самостоятельность</span>
-              <h2 id="prog-independence">78%</h2>
+              <h2 id="prog-independence">100%</h2>
+            </div>
+          </div>
+          <div class="metric-card panel">
+            <span class="metric-icon">📉</span>
+            <div>
+              <span class="small muted">Снижение ошибок</span>
+              <h2 id="prog-error-reduction">-40%</h2>
             </div>
           </div>
         </div>
@@ -423,11 +475,11 @@
               <span class="section-kicker">КЛЮЧЕВОЕ УТП LINGUABOT</span>
               <h3>Самостоятельные ответы vs Ответы с подсказкой</h3>
             </div>
-            <span class="indep-ratio" id="indep-ratio-text">14 без подсказки / 4 с подсказкой</span>
+            <span class="indep-ratio" id="indep-ratio-text">0 своими словами / 0 с подсказкой</span>
           </div>
           <div class="dual-progress-bar">
-            <span class="dual-bar-independent" id="dual-bar-indep" style="width:78%" title="Самостоятельные ответы"></span>
-            <span class="dual-bar-hinted" id="dual-bar-hint" style="width:22%" title="Ответы с подсказкой"></span>
+            <span class="dual-bar-independent" id="dual-bar-indep" style="width:0%" title="Самостоятельные ответы"></span>
+            <span class="dual-bar-hinted" id="dual-bar-hint" style="width:0%" title="Ответы с подсказкой"></span>
           </div>
           <div class="dual-legend">
             <div><i class="legend-dot indep-dot"></i> <b>Своими словами:</b> без заготовок и подсказок</div>
@@ -478,9 +530,11 @@
 
           <section class="profile-identity panel" aria-label="Данные пользователя">
             <div class="identity-copy" id="profile-summary">
-              <div class="identity-line"><span class="identity-bullet">✎</span><span id="profile-summary-name">guest_user</span></div>
-              <div class="identity-line"><span class="identity-bullet">✉</span><span id="profile-summary-email">email не указан</span></div>
-              <div class="identity-line"><span class="identity-bullet">◉</span><span>native: <b id="profile-summary-native">Русский</b></span></div>
+              <div class="identity-line"><span class="identity-bullet">👤</span><span id="profile-summary-name">guest_user</span></div>
+              <div class="identity-line"><span class="identity-bullet">✉️</span><span id="profile-summary-email">email не указан</span></div>
+              <div class="identity-line"><span class="identity-bullet">🇷🇺</span><span>Родной: <b id="profile-summary-native">Русский</b></span></div>
+              <div class="identity-line"><span class="identity-bullet">🎯</span><span>Изучаемый: <b id="profile-summary-target">English</b></span></div>
+              <div class="identity-line"><span class="identity-bullet">📊</span><span>Уровень: <b id="profile-summary-level">A1–A2</b></span></div>
               <button class="profile-login-link" id="profile-login" type="button">Войти или зарегистрироваться, чтобы сохранить прогресс →</button>
             </div>
             <div class="profile-avatar-wrap">
@@ -490,7 +544,7 @@
           </section>
 
           <form id="profile-form" class="profile-editor" novalidate>
-            <div class="profile-edit-fields" id="profile-edit-fields" hidden>
+            <div class="profile-edit-fields" id="profile-edit-fields">
               <div class="edit-section-heading">
                 <div>
                   <span class="section-kicker">НАСТРОЙКИ ПРОФИЛЯ</span>
@@ -666,6 +720,48 @@
     </section>
   </div>
 
+  <!-- MODAL: РУЧНОЕ ДОБАВЛЕНИЕ СЛОВА В СЛОВАРЬ -->
+  <div class="modal-backdrop" id="add-word-modal" hidden>
+    <section class="modal word-modal-box" role="dialog" aria-modal="true" aria-labelledby="add-word-modal-title">
+      <button class="modal-close" type="button" data-close-modal aria-label="Закрыть">×</button>
+      <span class="section-kicker">ЛИЧНЫЙ СЛОВАРЬ</span>
+      <h2 id="add-word-modal-title">Добавить слово</h2>
+      <form id="add-word-form" style="display:flex;flex-direction:column;gap:12px;margin-top:16px;">
+        <label class="form-field">
+          <span>Слово или выражение *</span>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="manual-word-input" name="Word" required placeholder="Например: spotkanie или appointment" autocomplete="off" style="flex:1;">
+            <button type="button" id="btn-dict-autotranslate" class="button button-quiet button-small" title="Автоматический перевод через Gemini AI">✨ Перевести</button>
+          </div>
+        </label>
+        <label class="form-field">
+          <span>Перевод *</span>
+          <input type="text" id="manual-trans-input" name="Translation" required placeholder="Например: встреча" autocomplete="off">
+        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <label class="form-field">
+            <span>Язык слова</span>
+            <select id="manual-lang-select" name="LanguageCode">
+              <option value="pl">🇵🇱 Polski (PL)</option>
+              <option value="en">🇬🇧 English (EN)</option>
+              <option value="es">🇪🇸 Español (ES)</option>
+              <option value="ru">🇷🇺 Русский (RU)</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>Транскрипция</span>
+            <input type="text" id="manual-phonetic-input" name="Transcription" placeholder="/spɔtˈkaɲɛ/">
+          </label>
+        </div>
+        <label class="form-field">
+          <span>Пример предложения (контекст)</span>
+          <input type="text" id="manual-context-input" name="ContextPhrase" placeholder="Mamy ważne spotkanie o 10.">
+        </label>
+        <button class="button button-primary button-full" type="submit" style="margin-top:8px;">💾 Сохранить в словарь</button>
+      </form>
+    </section>
+  </div>
+
   <!-- ======================================================== -->
   <!-- MODAL: ВХОД И РЕГИСТРАЦИЯ (AUTH MODAL)                   -->
   <!-- ======================================================== -->
@@ -687,8 +783,8 @@
           <input type="text" name="name" autocomplete="name" placeholder="Как к вам обращаться">
         </label>
         <label class="form-field">
-          <span>Email</span>
-          <input type="email" name="email" autocomplete="email" placeholder="name@example.com" required>
+          <span id="auth-login-label">Имя пользователя или Email</span>
+          <input type="text" id="auth-login-input" name="email" autocomplete="username" placeholder="Логин или name@example.com" required>
         </label>
         <label class="form-field">
           <span>Пароль</span>
@@ -790,7 +886,9 @@
     </section>
   </div>
 
+
+
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <script src="/app.js?v=10" defer></script>
+  <script src="/app.js?v=20" defer></script>
 </body>
 </html>

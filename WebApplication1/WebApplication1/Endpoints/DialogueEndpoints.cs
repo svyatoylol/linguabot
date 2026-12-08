@@ -82,6 +82,9 @@ public static class DialogueEndpoints
                 dialogueId = session.Id,
                 sessionId = session.Id,
                 mode = session.Mode,
+                languageCode = session.LanguageCode,
+                targetLanguage = session.LanguageCode,
+                level = session.Level,
                 scenario = new
                 {
                     scenario.Id,
@@ -134,7 +137,7 @@ public static class DialogueEndpoints
             return Results.Ok(new
             {
                 session.Id,
-                session.Scenario,
+                scenarioId = session.Scenario,
                 session.ScenarioTitle,
                 session.Status,
                 session.Mode,
@@ -204,6 +207,13 @@ public static class DialogueEndpoints
             store.Messages[userMsg.Id] = userMsg;
             session.Messages.Add(userMsg);
 
+            var currentUser = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            store.RecordUserActivity(currentUser.Id, session.LanguageCode, userMsg.IsVoice ? "phonetics" : "speaking", userMsg.IsVoice ? 3 : 2);
+            if (!usedHint)
+            {
+                store.RecordUserActivity(currentUser.Id, session.LanguageCode, "grammar", 2);
+            }
+
             // Формируем историю для генерации ответа
             var history = store.Messages.Values
                 .Where(m => m.SessionId == sessionId)
@@ -233,11 +243,36 @@ public static class DialogueEndpoints
                     prompt.AppendLine($"{(h.Role == "user" ? "User" : "Assistant")}: {h.Content}");
                 }
 
-                botReply = await gemini.GenerateResponseAsync(prompt.ToString(), ct);
+                botReply = await gemini.GenerateResponseAsync(prompt.ToString(), currentUser, ct);
             }
             catch
             {
                 botReply = engine.GenerateDialogueReply(session.Scenario, session.LanguageCode, session.Level, userMsg.Content, history.Count, session.Mode == "NoCheatSheet");
+            }
+
+            // Проверка на ошибки и деликатная обратная связь без перебивания
+            var detectedErr = engine.QuickDetectError(userMsg.Content, session.LanguageCode);
+            if (detectedErr != null)
+            {
+                if (!store.Errors.Values.Any(e => e.SessionId == session.Id && string.Equals(e.OriginalText, detectedErr.OriginalText, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var de = new DetectedError
+                    {
+                        SessionId = session.Id,
+                        OriginalText = detectedErr.OriginalText,
+                        CorrectedText = detectedErr.CorrectedText,
+                        Explanation = detectedErr.Explanation,
+                        Category = detectedErr.Category,
+                        Severity = detectedErr.Severity,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    store.Errors[de.Id] = de;
+                }
+
+                if (!botReply.Contains("💡") && !botReply.Contains("Подсказка") && !botReply.Contains("Tip"))
+                {
+                    botReply += $"\n\n💡 Небольшая подсказка: Вместо «{detectedErr.OriginalText}» естественнее сказать «{detectedErr.CorrectedText}». {detectedErr.Explanation}";
+                }
             }
 
             var assistantMsg = new DialogueMessage
@@ -268,6 +303,21 @@ public static class DialogueEndpoints
                     assistantMsg.Role,
                     assistantMsg.Content,
                     assistantMsg.CreatedAt
+                },
+                feedback = detectedErr != null ? new
+                {
+                    hasError = true,
+                    originalText = detectedErr.OriginalText,
+                    correctedText = detectedErr.CorrectedText,
+                    explanation = detectedErr.Explanation,
+                    category = detectedErr.Category
+                } : new
+                {
+                    hasError = false,
+                    originalText = "",
+                    correctedText = "",
+                    explanation = "Отличная реплика! Беседа продолжается без грамматических сбоев.",
+                    category = ""
                 }
             });
         });
@@ -289,7 +339,7 @@ public static class DialogueEndpoints
         });
 
         // 6. Завершение диалога и запуск анализа
-        app.MapPost("/api/dialogues/{sessionId:guid}/finish", async (Guid sessionId, LinguaDataStore store, DialogueAnalysisService analysisService, CancellationToken ct) =>
+        app.MapPost("/api/dialogues/{sessionId:guid}/finish", async (Guid sessionId, HttpContext ctx, LinguaDataStore store, DialogueAnalysisService analysisService, CancellationToken ct) =>
         {
             if (!store.Sessions.TryGetValue(sessionId, out var session))
             {
@@ -300,6 +350,11 @@ public static class DialogueEndpoints
             session.FinishedAt = DateTime.UtcNow;
 
             var analysis = await analysisService.AnalyzeAsync(sessionId, ct);
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            store.RecordUserActivity(user.Id, session.LanguageCode, "speaking", 4, isTaskCompleted: true);
+            store.CompleteDailyPlanStep(user.Id, "dialogue", session.LanguageCode);
+            store.UpdateRecommendationsFromErrors(user.Id, session.LanguageCode);
             store.SaveToDisk();
 
             return Results.Ok(new
