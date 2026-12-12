@@ -1283,15 +1283,6 @@ body[data-theme="dark"] {
     line-height:1.45;
     padding:11px 13px;
   }
-  .practice-pager{
-    padding:10px 12px;
-    gap:10px;
-  }
-  .practice-pager .button{
-    min-height:42px;
-    padding:0 12px;
-    font-size:13px;
-  }
 }
 
 .practice-pager{
@@ -1345,6 +1336,32 @@ body[data-theme="dark"] {
 }
 [data-theme="dark"] .practice-pager-track{
   background:#1f2b42;
+}
+@media (max-width: 640px){
+  .practice-pager{
+    flex-wrap:wrap;
+    padding:10px 12px;
+    gap:10px;
+  }
+  .practice-pager-center{
+    order:-1;
+    flex:1 0 100%;
+  }
+  .practice-pager-info{
+    white-space:normal;
+    text-align:center;
+  }
+  .practice-pager-track{
+    max-width:none;
+  }
+  .practice-pager .button{
+    flex:1 1 0;
+    min-width:0;
+    min-height:40px;
+    padding:0 10px;
+    font-size:13px;
+    justify-content:center;
+  }
 }
 .practice-status-filters{
   display:flex;
