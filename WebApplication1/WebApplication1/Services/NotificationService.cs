@@ -199,7 +199,7 @@ public class NotificationService
         }
     }
 
-    public bool EvaluateDueNotificationsForUser(Guid userId, bool deferSave = false)
+    public bool EvaluateDueNotificationsForUser(Guid userId, bool deferSave = false, string uiLang = "ru")
     {
         if (!_store.Users.TryGetValue(userId, out var user) || !user.RemindersEnabled) return false;
 
@@ -225,11 +225,12 @@ public class NotificationService
                 if (!allCompleted)
                 {
                     int remaining = todayPlan.Count > 0 ? todayPlan.Count(p => !p.IsCompleted) : 4;
+                    var (dailyTitle, dailyBody) = UiLanguageHelper.GetNotificationText("daily_reminder", uiLang, timeStr, remaining);
                     if (TryEnqueueNotification(
                         userId,
                         "daily_reminder",
-                        "Время практики в LinguaBot!",
-                        $"Запланировано на {timeStr}: осталось {remaining} шага(ов) плана дня (15 минут практики).",
+                        dailyTitle,
+                        dailyBody,
                         "/#today",
                         $"daily_reminder:{localDate}",
                         saveToDisk: !deferSave).Created)
@@ -248,11 +249,12 @@ public class NotificationService
 
         if (dueWordsCount > 0)
         {
+            var (srsTitle, srsBody) = UiLanguageHelper.GetNotificationText("srs_due", uiLang, dueWordsCount);
             if (TryEnqueueNotification(
                 userId,
                 "srs_due",
-                "Повторение слов (SRS)",
-                $"У вас {dueWordsCount} слов(а) готовы к интервальному повторению в словаре.",
+                srsTitle,
+                srsBody,
                 "/#dictionary",
                 $"srs_due:{utcDate}",
                 saveToDisk: !deferSave).Created)
@@ -264,11 +266,12 @@ public class NotificationService
         // 3. Streak milestone notification (for streaks >= 3 days)
         if (user.StreakDays >= 3)
         {
+            var (streakTitle, streakBody) = UiLanguageHelper.GetNotificationText("streak", uiLang, user.StreakDays);
             if (TryEnqueueNotification(
                 userId,
                 "progress_streak",
-                $"🔥 Серия занятий: {user.StreakDays} дн. подряд!",
-                "Отличный темп! Продолжайте ежедневную практику, чтобы не потерять серию.",
+                streakTitle,
+                streakBody,
                 "/#progress",
                 $"progress_streak:{user.StreakDays}",
                 saveToDisk: !deferSave).Created)

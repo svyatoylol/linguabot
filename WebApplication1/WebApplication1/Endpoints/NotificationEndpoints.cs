@@ -119,11 +119,12 @@ public static class NotificationEndpoints
         app.MapPost("/api/notifications/test", (HttpContext ctx, LinguaDataStore store, NotificationService notifService) =>
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            var (testTitle, testBody) = UiLanguageHelper.GetNotificationText("test", UiLanguageHelper.GetUiLang(ctx));
             var notif = notifService.EnqueueNotification(
                 user.Id,
                 "test",
-                "LinguaBot · Проверка уведомлений",
-                "Уведомления работают! Мы напомним о ежедневной практике в выбранное время.",
+                testTitle,
+                testBody,
                 "/#today");
 
             return Results.Ok(new

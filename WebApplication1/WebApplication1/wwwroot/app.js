@@ -135,7 +135,7 @@ function escapeHTML(str) {
 
 async function apiRequest(path, { method = 'GET', body, headers = {} } = {}) {
   const url = `${CONFIG.apiBase.replace(/\/$/, '')}${path}`;
-  const uiLang = (() => { try { return localStorage.getItem('linguabot_ui_lang') === 'en' ? 'en' : 'ru'; } catch { return 'ru'; } })();
+  const uiLang = (window.LinguaI18n && window.LinguaI18n.getUiLang()) || 'ru';
   const requestHeaders = { 'Accept': 'application/json', 'X-Ui-Lang': uiLang, ...headers };
   const options = { method, headers: requestHeaders, credentials: CONFIG.credentials };
 
@@ -1140,7 +1140,7 @@ function appendMessage(role, text, usedHint = false) {
         body: {
           text: sourceText,
           fromLang: state.profile.targetLanguage || 'en',
-          toLang: state.profile.nativeLanguage || 'ru'
+          toLang: (window.LinguaI18n && window.LinguaI18n.getUiLang()) || state.profile.nativeLanguage || 'ru'
         }
       });
       translationBox.textContent = res?.translation || 'Не удалось перевести';
@@ -3367,7 +3367,7 @@ function initEventListeners() {
     try {
       const res = await apiRequest('/dictionary/translate', {
         method: 'POST',
-        body: { text: word, fromLang: lang, toLang: 'ru' }
+        body: { text: word, fromLang: lang, toLang: (window.LinguaI18n && window.LinguaI18n.getUiLang()) || 'ru' }
       });
       if (res?.translation) {
         $('#manual-trans-input').value = res.translation;
@@ -3745,7 +3745,7 @@ async function openWordModal(word) {
   try {
     const res = await apiRequest('/dictionary/translate', {
       method: 'POST',
-      body: { text: word, fromLang: curLang, toLang: 'ru' }
+      body: { text: word, fromLang: curLang, toLang: (window.LinguaI18n && window.LinguaI18n.getUiLang()) || 'ru' }
     });
     if (res?.translation) {
       $('#word-modal-trans').textContent = res.translation;
@@ -3947,4 +3947,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 window.addEventListener('linguabot:uilangchange', () => {
   loadDailyPlan().catch(() => {});
   loadRecommendations().catch(() => {});
+  if (state.currentPage === 'practice' && typeof loadPracticeExercises === 'function') {
+    loadPracticeExercises(state.practiceCategory || 'all', false).catch(() => {});
+  }
 });

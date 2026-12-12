@@ -102,8 +102,10 @@ public class AdaptivePracticeService
         PracticeQuery query,
         IAiProviderService? aiProvider = null,
         bool forceRefresh = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string uiLang = "ru")
     {
+        uiLang = UiLanguageHelper.Normalize(uiLang);
         EnsureCatalogSeeded(query.Language);
         EnsureUserErrorRemediationExercises(userId, query.Language, query.Level);
 
@@ -112,11 +114,11 @@ public class AdaptivePracticeService
             _store.Users.TryGetValue(userId, out var user);
             if (aiProvider.HasLiveAiConfigured(user))
             {
-                await TryGenerateAiPracticeExercisesAsync(userId, user, query, aiProvider, forceRefresh, ct);
+                await TryGenerateAiPracticeExercisesAsync(userId, user, query, aiProvider, forceRefresh, ct, uiLang);
             }
         }
 
-        return GetPracticeExercises(userId, query);
+        return GetPracticeExercises(userId, query, uiLang);
     }
 
     public List<ExerciseResponse> GetUserExerciseHistory(Guid userId, PracticeQuery query)
@@ -149,8 +151,9 @@ public class AdaptivePracticeService
         return MapToResponses(historyCandidates, userId, attemptStats);
     }
 
-    public List<ExerciseResponse> GetPracticeExercises(Guid userId, PracticeQuery query)
+    public List<ExerciseResponse> GetPracticeExercises(Guid userId, PracticeQuery query, string uiLang = "ru")
     {
+        uiLang = UiLanguageHelper.Normalize(uiLang);
         EnsureCatalogSeeded(query.Language);
         EnsureUserErrorRemediationExercises(userId, query.Language, query.Level);
 
@@ -333,7 +336,7 @@ public class AdaptivePracticeService
         }
 
         var finalSelection = selected.Take(limit).ToList();
-        return MapToResponses(finalSelection, userId, attemptStats);
+        return MapToResponses(finalSelection, userId, attemptStats, uiLang);
     }
 
     private void EnsureCatalogSeeded(string lang)
@@ -690,13 +693,16 @@ public class AdaptivePracticeService
         PracticeQuery query,
         IAiProviderService aiProvider,
         bool forceRefresh,
-        CancellationToken ct)
+        CancellationToken ct,
+        string uiLang = "ru")
     {
+        uiLang = UiLanguageHelper.Normalize(uiLang);
+        string uiLangName = UiLanguageHelper.GetLanguageEnglishName(uiLang);
         string targetLevel = query.Level == "all"
             ? (IntelligentLanguageEngine.NormalizeCefrLevel(user?.Settings?.Level) ?? "A1-A2")
             : query.Level;
 
-        string cooldownKey = $"{userId}:{query.Language}:{query.Category}:{targetLevel}";
+        string cooldownKey = $"{userId}:{query.Language}:{query.Category}:{targetLevel}:{uiLang}";
         if (!forceRefresh &&
             _aiGenerationCooldowns.TryGetValue(cooldownKey, out var lastRun) &&
             (DateTime.UtcNow - lastRun).TotalSeconds < 20)
@@ -712,6 +718,7 @@ public class AdaptivePracticeService
         int unseenAiCount = _store.Exercises.Values.Count(e =>
             IsAiPracticeExercise(e, userId) &&
             e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(UiLanguageHelper.Normalize(e.UiLanguage), uiLang, StringComparison.OrdinalIgnoreCase) &&
             (query.Category == "all" || e.Category.Equals(query.Category, StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(IntelligentLanguageEngine.NormalizeCefrLevel(e.Level), targetLevel, StringComparison.OrdinalIgnoreCase) &&
             !masteredExerciseIds.Contains(e.Id));
@@ -790,11 +797,11 @@ Avoid repeating these existing questions: {avoidBlock}
 Output ONLY a strict JSON array of 4 objects. Each object must have:
 - ""category"": ""Grammar"" | ""Vocabulary"" | ""Listening""
 - ""type"": ""MultipleChoice"" | ""FillInTheBlank"" | ""Listening""
-- ""question"": string (instructions/prompt in Russian, sentence/blank in {langName}; for FillInTheBlank include ""___"")
+- ""question"": string (instructions/prompt in {uiLangName}, sentence/blank in {langName}; for FillInTheBlank include ""___"")
 - ""options"": array of 4 strings (for MultipleChoice and Listening; empty [] or 4 options for FillInTheBlank)
 - ""correctAnswer"": string (must match one of the options verbatim when options is non-empty)
 - ""audioText"": string (spoken {langName} sentence for Listening, otherwise empty """")
-- ""explanation"": concise Russian explanation (1-2 sentences) of the rule or phrase.";
+- ""explanation"": concise {uiLangName} explanation (1-2 sentences) of the rule or phrase.";
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
@@ -906,6 +913,7 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
                     Category = cat,
                     Level = targetLevel,
                     LanguageCode = query.Language,
+                    UiLanguage = uiLang,
                     Question = question,
                     Options = JsonSerializer.Serialize(options),
                     CorrectAnswer = correct,
@@ -1150,7 +1158,8 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
     private static List<ExerciseResponse> MapToResponses(
         List<Exercise> exercises,
         Guid userId,
-        Dictionary<Guid, AttemptStat> attemptStats)
+        Dictionary<Guid, AttemptStat> attemptStats,
+        string uiLang = "ru")
     {
         int order = 1;
         return exercises.Select(e =>
@@ -1178,7 +1187,9 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
                 Category = e.Category,
                 Level = e.Level,
                 LanguageCode = string.IsNullOrWhiteSpace(e.LanguageCode) ? "en" : e.LanguageCode,
-                Question = e.Question,
+                Question = string.Equals(UiLanguageHelper.Normalize(e.UiLanguage), uiLang, StringComparison.OrdinalIgnoreCase)
+                    ? e.Question
+                    : UiLanguageHelper.TranslatePromptPrefix(e.Question, uiLang),
                 Options = options,
                 Explanation = e.Explanation,
                 AudioText = e.AudioText,

@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=41">
+  <link rel="stylesheet" href="/styles.css?v=42">
   <script>
     (function() {
       try {
@@ -53,7 +53,12 @@
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
           </svg>
         </button>
-        <button class="icon-button lang-toggle" id="ui-lang-toggle" type="button" aria-label="Switch interface language" title="RU / EN">EN</button>
+        <select class="lang-toggle" id="ui-lang-toggle" aria-label="Interface language" title="RU / EN / ES / PL">
+          <option value="ru">RU</option>
+          <option value="en">EN</option>
+          <option value="es">ES</option>
+          <option value="pl">PL</option>
+        </select>
         <span class="connection-status" id="connection-status"><i id="conn-dot"></i> <span id="conn-text">Онлайн</span></span>
         <button class="avatar-button" id="open-auth" type="button" aria-label="Открыть профиль или войти"><span id="topbar-avatar">Г</span></button>
       </div>
@@ -70,7 +75,15 @@
       <button class="nav-link" data-page="progress" type="button"><span class="nav-icon">📈</span> Прогресс</button>
       <button class="nav-link" data-page="profile" type="button"><span class="nav-icon">◉</span> Профиль</button>
       <button class="nav-link" id="nav-theme-toggle" type="button"><span class="nav-icon" id="nav-theme-icon">🌙</span> <span id="nav-theme-label">Тёмная тема</span></button>
-      <button class="nav-link" id="nav-lang-toggle" type="button"><span class="nav-icon">🌐</span> <span id="nav-lang-label">English (EN)</span></button>
+      <div class="nav-lang-row">
+        <span class="nav-icon">🌐</span>
+        <select id="nav-lang-select" aria-label="Interface language">
+          <option value="ru">Русский (RU)</option>
+          <option value="en">English (EN)</option>
+          <option value="es">Español (ES)</option>
+          <option value="pl">Polski (PL)</option>
+        </select>
+      </div>
       <div class="nav-footnote">Ваш темп — регулярная практика без стресса</div>
     </nav>
 
@@ -614,6 +627,8 @@
                   <select id="profile-ui-lang">
                     <option value="ru">🇷🇺 Русский</option>
                     <option value="en">🇬🇧 English</option>
+                    <option value="es">🇪🇸 Español</option>
+                    <option value="pl">🇵🇱 Polski</option>
                   </select>
                 </label>
               </div>
@@ -936,7 +951,7 @@
 
 
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <script src="/app.js?v=41" defer></script>
-  <script src="/i18n.js?v=41" defer></script>
+  <script src="/app.js?v=42" defer></script>
+  <script src="/i18n.js?v=42" defer></script>
 </body>
 </html>

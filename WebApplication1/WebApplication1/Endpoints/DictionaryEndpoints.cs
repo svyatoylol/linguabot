@@ -213,7 +213,7 @@ public static class DictionaryEndpoints
 
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             string from = req.FromLang ?? user.Settings.LearningLanguage ?? "en";
-            string to = req.ToLang ?? "ru";
+            string to = req.ToLang ?? UiLanguageHelper.GetUiLang(ctx);
 
             var result = await gemini.TranslateAndExplainWordAsync(text, from, to, null, user, ct);
 

@@ -246,7 +246,9 @@ public static class DialogueEndpoints
                 prompt.AppendLine($"Dialogue scenario: {session.Scenario}");
                 prompt.AppendLine($"Learning language: {session.LanguageCode}");
                 prompt.AppendLine($"User level: {session.Level}");
-                prompt.AppendLine("Tip language: Russian (any 💡 tip/feedback line MUST be written in Russian).");
+                string uiLang = UiLanguageHelper.GetUiLang(ctx);
+                string uiLangName = UiLanguageHelper.GetLanguageEnglishName(uiLang);
+                prompt.AppendLine($"Tip language: {uiLangName} (any 💡 tip/feedback line MUST be written in {uiLangName}).");
                 if (session.Mode == "NoCheatSheet") prompt.AppendLine("Mode: NoCheatSheet (test user's spontaneous formulation)");
                 if (scenario != null)
                 {
@@ -307,7 +309,7 @@ public static class DialogueEndpoints
                     !botReply.Contains("Подсказка", StringComparison.OrdinalIgnoreCase) &&
                     !botReply.Contains("Tip", StringComparison.OrdinalIgnoreCase))
                 {
-                    botReply += $"\n\n💡 Небольшая подсказка: Вместо «{detectedErr.OriginalText}» естественнее сказать «{detectedErr.CorrectedText}». {detectedErr.Explanation}";
+                    botReply += $"\n\n{UiLanguageHelper.GetDialogueTipPrefix(detectedErr.OriginalText, detectedErr.CorrectedText, UiLanguageHelper.GetUiLang(ctx))} {detectedErr.Explanation}";
                 }
             }
 
@@ -353,7 +355,7 @@ public static class DialogueEndpoints
                     hasError = false,
                     originalText = "",
                     correctedText = "",
-                    explanation = "Отличная реплика! Беседа продолжается без грамматических сбоев.",
+                    explanation = UiLanguageHelper.GetGreatReplyText(UiLanguageHelper.GetUiLang(ctx)),
                     category = ""
                 }
             });
@@ -568,7 +570,7 @@ public static class DialogueEndpoints
                 : (user.Settings.LearningLanguage ?? "en");
             string toLang = !string.IsNullOrWhiteSpace(req.ToLang)
                 ? req.ToLang.Trim().ToLowerInvariant()
-                : (user.Settings.NativeLanguage ?? "ru");
+                : UiLanguageHelper.GetUiLang(ctx);
 
             string toLangName = toLang switch
             {

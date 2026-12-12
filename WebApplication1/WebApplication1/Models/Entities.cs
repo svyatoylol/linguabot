@@ -185,6 +185,8 @@ public class Exercise
     public int Order { get; set; }
     [NotMapped]
     public bool IsAiGenerated { get; set; } = false;
+    [NotMapped]
+    public string UiLanguage { get; set; } = "ru";
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -311,6 +313,8 @@ public class DailyPlanItem
     public DateTime? CompletedAt { get; set; }
     public string DayDate { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-dd");
     public string Source { get; set; } = "Gemini AI";
+    [NotMapped]
+    public string UiLanguage { get; set; } = "ru";
 
     [JsonIgnore]
     public User User { get; set; } = null!;

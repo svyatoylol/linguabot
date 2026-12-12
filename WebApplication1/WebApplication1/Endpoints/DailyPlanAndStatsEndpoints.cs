@@ -12,7 +12,7 @@ public static class DailyPlanAndStatsEndpoints
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
-            string uiLang = GetUiLang(ctx);
+            string uiLang = UiLanguageHelper.GetUiLang(ctx);
             string targetLang = !string.IsNullOrWhiteSpace(language)
                 ? language.ToLowerInvariant().Trim()
                 : (user.Settings.LearningLanguage ?? "en").ToLowerInvariant().Trim();
@@ -22,10 +22,13 @@ public static class DailyPlanAndStatsEndpoints
                 .OrderBy(p => p.StepIndex)
                 .ToList();
 
-            bool wrongUiLang = existing.Count > 0 && (
-                (uiLang == "en" && existing.Any(p => HasCyrillic(p.Title))) ||
-                (uiLang == "ru" && existing.All(p => !HasCyrillic(p.Title)))
-            );
+            bool wrongUiLang = existing.Count > 0 && existing.Any(p =>
+            {
+                var itemUiLang = string.IsNullOrWhiteSpace(p.UiLanguage)
+                    ? (UiLanguageHelper.HasCyrillic(p.Title) ? "ru" : "en")
+                    : UiLanguageHelper.Normalize(p.UiLanguage);
+                return !string.Equals(itemUiLang, uiLang, StringComparison.OrdinalIgnoreCase);
+            });
 
             if (existing.Count == 0 || regenerate == true || wrongUiLang)
             {
@@ -234,20 +237,24 @@ public static class DailyPlanAndStatsEndpoints
 
             store.EnsureRecommendationsForLanguage(user.Id, targetLang);
 
-            string uiLang = GetUiLang(ctx);
+            string uiLang = UiLanguageHelper.GetUiLang(ctx);
             var recs = store.Recommendations.Values
                 .Where(r => r.UserId == user.Id &&
                             r.IsActive &&
                             (string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode)
                                 .Equals(targetLang, StringComparison.OrdinalIgnoreCase))
-                .Select(r => new
+                .Select(r =>
                 {
-                    r.Id,
-                    Topic = uiLang == "en" ? TranslateRecommendationTopic(r.Topic, targetLang) : r.Topic,
-                    Description = uiLang == "en" ? TranslateRecommendationDescription(r.Description) : r.Description,
-                    r.RecommendedAction,
-                    r.TargetId,
-                    languageCode = string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode
+                    var (topic, desc) = UiLanguageHelper.TranslateRecommendation(r.Topic, r.Description, targetLang, uiLang);
+                    return new
+                    {
+                        r.Id,
+                        Topic = topic,
+                        Description = desc,
+                        r.RecommendedAction,
+                        r.TargetId,
+                        languageCode = string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode
+                    };
                 }).ToList();
 
             return Results.Ok(new { language = targetLang, recommendations = recs });

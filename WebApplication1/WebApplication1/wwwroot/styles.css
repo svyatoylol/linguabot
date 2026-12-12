@@ -1772,3 +1772,35 @@ body[data-theme="dark"] {
   .voice-orb{width:52px;height:52px}
   .voice-stage{padding:8px 6px}
 }
+
+/* 4-language selector styling */
+select.lang-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 36px;
+  min-width: 48px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13px;
+  text-align: center;
+  cursor: pointer;
+}
+.nav-lang-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+}
+.nav-lang-row select {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}

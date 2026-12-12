@@ -307,20 +307,153 @@
   const origAttrMap = new WeakMap();
   let isApplying = false;
 
+  const SUPPORTED = ['ru', 'en', 'es', 'pl'];
+  function normalizeLang(lang) {
+    const v = String(lang || '').trim().toLowerCase();
+    return SUPPORTED.includes(v) ? v : 'ru';
+  }
+
   function getUiLang() {
     try {
-      return localStorage.getItem(STORAGE_KEY) === 'en' ? 'en' : 'ru';
+      return normalizeLang(localStorage.getItem(STORAGE_KEY));
     } catch {
       return 'ru';
     }
   }
 
-  function translateString(str) {
-    if (!str) return str;
+  const EXACT_ES = {
+    'Онлайн': 'En línea',
+    'Офлайн': 'Sin conexión',
+    'НАВИГАЦИЯ': 'NAVEGACIÓN',
+    'Сегодня': 'Hoy',
+    'Диалоги (10)': 'Diálogos (10)',
+    'Чат-тренажёр': 'Chat tutor',
+    'Практика': 'Práctica',
+    'Словарь (SRS)': 'Diccionario (SRS)',
+    'Прогресс': 'Progreso',
+    'Профиль': 'Perfil',
+    'Тёмная тема': 'Tema oscuro',
+    'Светлая тема': 'Tema claro',
+    'Ваш темп — регулярная практика без стресса': 'Tu ritmo — práctica regular sin estrés',
+    'Вход в аккаунт': 'Iniciar sesión',
+    'ИНТЕЛЛЕКТУАЛЬНЫЙ ЯЗЫКОВОЙ АССИСТЕНТ': 'ASISTENTE INTELIGENTE DE IDIOMAS',
+    'Практикуйте язык': 'Practica un idioma',
+    'без страха ошибки': 'sin miedo a equivocarte',
+    'Говорите с чутким ИИ-собеседником на реальные темы. Система не перебивает, подробно объясняет правила после разговора и тренирует спонтанную речь без заготовок.':
+      'Habla con un compañero de IA empático sobre temas reales. El sistema nunca interrumpe, explica las reglas después y entrena el habla espontánea.',
+    'Начать диалог без регистрации': 'Iniciar diálogo sin registro',
+    'Начать диалог': 'Iniciar diálogo',
+    'Продолжить занятие': 'Continuar sesión',
+    '📊 Полный тест (12 вопросов)': '📊 Test completo (12 preguntas)',
+    'ПЛАН ДНЯ (5–20 МИНУТ)': 'PLAN DIARIO (5–20 MIN)',
+    'Шаги сегодняшнего прогресса': 'Pasos de progreso de hoy',
+    '✨ План от Gemini': '✨ Plan de Gemini',
+    'РЕКОМЕНДУЕМ ПОВТОРИТЬ': 'RECOMENDADO REPASAR',
+    'Повторить': 'Repasar',
+    'Заменить': 'Cambiar',
+    'БЫСТРЫЙ СТАРТ': 'INICIO RÁPIDO',
+    'Определим ваш уровень': 'Comprobemos tu nivel',
+    'Ответьте на 3 вопроса, чтобы ИИ-тренер адаптировал лексику и темп речи под вас.':
+      'Responde 3 preguntas rápidas para que el tutor de IA adapte el vocabulario y el ritmo.',
+    'Изучаемый язык': 'Idioma objetivo',
+    'Цель обучения': 'Objetivo',
+    'Путешествия': 'Viajes',
+    'Работа и карьера': 'Trabajo y carrera',
+    'Учёба и экзамены': 'Estudios y exámenes',
+    'Пройти позже': 'Omitir por ahora',
+    'Ответить': 'Siguiente',
+    'Перейти →': 'Ir →',
+    'Живые диалоги': 'Diálogos reales',
+    '10 прикладных сценариев для жизни и работы': '10 escenarios prácticos para la vida y el trabajo',
+    'Мягкая обратная связь': 'Feedback amable',
+    'Бот не перебивает и объясняет ошибки после': 'No interrumpe y explica hasta 3 errores',
+    'Режим «Без заготовки»': 'Modo espontáneo',
+    'Тренировка спонтанной речи своими словами': 'Practica hablar con tus propias palabras',
+    'ВЫБЕРИТЕ СИТУАЦИЮ': 'ELIGE UNA SITUACIÓN',
+    'Каталог диалогов': 'Catálogo de diálogos',
+    'ЗАКРЕПЛЕНИЕ МАТЕРИАЛА': 'PRÁCTICA Y REPASO',
+    '↻ Новые задания': '↻ Nuevos ejercicios',
+    'Все типы': 'Todos',
+    'История и офлайн': 'Historial y offline',
+    'Проверить': 'Comprobar',
+    'Введите ответ...': 'Escribe tu respuesta...',
+    'НАСТРОЙКИ ПРОФИЛЯ': 'AJUSTES DEL PERFIL',
+    'Личные данные и обучение': 'Datos personales y aprendizaje',
+    'Язык интерфейса': 'Idioma de la interfaz',
+    'Сохранить настройки': 'Guardar ajustes',
+    '🔔 Проверить уведомление': '🔔 Probar notificación'
+  };
+
+  const EXACT_PL = {
+    'Онлайн': 'Online',
+    'Офлайн': 'Offline',
+    'НАВИГАЦИЯ': 'NAWIGACJA',
+    'Сегодня': 'Dziś',
+    'Диалоги (10)': 'Dialogi (10)',
+    'Чат-тренажёр': 'Czat z AI',
+    'Практика': 'Praktyka',
+    'Словарь (SRS)': 'Słownik (SRS)',
+    'Прогресс': 'Postępy',
+    'Профиль': 'Profil',
+    'Тёмная тема': 'Ciemny motyw',
+    'Светлая тема': 'Jasny motyw',
+    'Ваш темп — регулярная практика без стресса': 'Twoje tempo — regularna praktyka bez stresu',
+    'Вход в аккаунт': 'Zaloguj się',
+    'ИНТЕЛЛЕКТУАЛЬНЫЙ ЯЗЫКОВОЙ АССИСТЕНТ': 'INTELIGENTNY ASYSTENT JĘZYKOWY',
+    'Практикуйте язык': 'Ćwicz język',
+    'без страха ошибки': 'bez strachu przed błędami',
+    'Говорите с чутким ИИ-собеседником на реальные темы. Система не перебивает, подробно объясняет правила после разговора и тренирует спонтанную речь без заготовок.':
+      'Rozmawiaj z empatycznym partnerem AI na życiowe tematy. System nie przerywa, wyjaśnia zasady po rozmowie i trenuje spontaniczną mowę.',
+    'Начать диалог без регистрации': 'Rozpocznij dialog bez rejestracji',
+    'Начать диалог': 'Rozpocznij dialog',
+    'Продолжить занятие': 'Kontynuuj sesję',
+    '📊 Полный тест (12 вопросов)': '📊 Pełny test (12 pytań)',
+    'ПЛАН ДНЯ (5–20 МИНУТ)': 'PLAN DNIA (5–20 MIN)',
+    'Шаги сегодняшнего прогресса': 'Dzisiejsze kroki',
+    '✨ План от Gemini': '✨ Plan Gemini',
+    'РЕКОМЕНДУЕМ ПОВТОРИТЬ': 'ZALECANA POWTÓRKA',
+    'Повторить': 'Powtórz',
+    'Заменить': 'Zmień',
+    'БЫСТРЫЙ СТАРТ': 'SZYBKI START',
+    'Определим ваш уровень': 'Sprawdźmy Twój poziom',
+    'Ответьте на 3 вопроса, чтобы ИИ-тренер адаптировал лексику и темп речи под вас.':
+      'Odpowiedz na 3 krótkie pytania, aby trener AI dopasował słownictwo i tempo.',
+    'Изучаемый язык': 'Język docelowy',
+    'Цель обучения': 'Cel nauki',
+    'Путешествия': 'Podróże',
+    'Работа и карьера': 'Praca i kariera',
+    'Учёба и экзамены': 'Nauka i egzaminy',
+    'Пройти позже': 'Pomiń na razie',
+    'Ответить': 'Dalej',
+    'Перейти →': 'Przejdź →',
+    'Живые диалоги': 'Żywe dialogi',
+    '10 прикладных сценариев для жизни и работы': '10 praktycznych scenariuszy z życia i pracy',
+    'Мягкая обратная связь': 'Łagodny feedback',
+    'Бот не перебивает и объясняет ошибки после': 'Bot nie przerywa i omawia do 3 błędów',
+    'Режим «Без заготовки»': 'Tryb spontaniczny',
+    'Тренировка спонтанной речи своими словами': 'Ćwicz spontaniczną mowę własnymi słowami',
+    'ВЫБЕРИТЕ СИТУАЦИЮ': 'WYBIERZ SYTUACJĘ',
+    'Каталог диалогов': 'Katalog dialogów',
+    'ЗАКРЕПЛЕНИЕ МАТЕРИАЛА': 'PRAKTYKA I POWTÓRKA',
+    '↻ Новые задания': '↻ Nowe zadania',
+    'Все типы': 'Wszystkie',
+    'История и офлайн': 'Historia i offline',
+    'Проверить': 'Sprawdź',
+    'Введите ответ...': 'Wpisz odpowiedź...',
+    'НАСТРОЙКИ ПРОФИЛЯ': 'USTAWIENIA PROFILU',
+    'Личные данные и обучение': 'Dane osobowe i nauka',
+    'Язык интерфейса': 'Język interfejsu',
+    'Сохранить настройки': 'Zapisz ustawienia',
+    '🔔 Проверить уведомление': '🔔 Sprawdź powiadomienie'
+  };
+
+  function translateString(str, lang) {
+    if (!str || lang === 'ru') return str;
     const trimmed = str.trim();
     if (!trimmed) return str;
 
-    let out = EXACT[trimmed];
+    const dict = lang === 'es' ? EXACT_ES : (lang === 'pl' ? EXACT_PL : EXACT);
+    let out = dict[trimmed] || (lang !== 'en' ? EXACT[trimmed] : undefined);
     if (!out) {
       for (const [re, rep] of PATTERNS) {
         if (re.test(trimmed)) {
@@ -360,7 +493,7 @@
       origTextMap.set(node, node.nodeValue);
     }
     const orig = origTextMap.get(node);
-    const target = lang === 'en' ? translateString(orig) : orig;
+    const target = lang !== 'ru' ? translateString(orig, lang) : orig;
     if (node.nodeValue !== target) {
       node.nodeValue = target;
     }
@@ -379,7 +512,7 @@
     }
     for (const a of attrs) {
       if (saved[a] === undefined) continue;
-      const target = lang === 'en' ? translateString(saved[a]) : saved[a];
+      const target = lang !== 'ru' ? translateString(saved[a], lang) : saved[a];
       if (el.getAttribute(a) !== target) {
         el.setAttribute(a, target);
       }
@@ -411,17 +544,19 @@
     document.documentElement.lang = lang;
     document.title = lang === 'en'
       ? 'LinguaBot — AI Language Learning Coach'
-      : 'LinguaBot — ИИ-тренер иностранных языков';
+      : lang === 'es'
+        ? 'LinguaBot — Entrenador de idiomas con IA'
+        : lang === 'pl'
+          ? 'LinguaBot — Trener językowy AI'
+          : 'LinguaBot — ИИ-тренер иностранных языков';
 
-    const topBtn = document.getElementById('ui-lang-toggle');
-    if (topBtn) {
-      topBtn.textContent = lang === 'en' ? 'RU' : 'EN';
-      topBtn.title = lang === 'en' ? 'Переключить на русский' : 'Switch to English';
-      topBtn.setAttribute('aria-label', topBtn.title);
+    const topSel = document.getElementById('ui-lang-toggle');
+    if (topSel && topSel.value !== lang) {
+      topSel.value = lang;
     }
-    const navLabel = document.getElementById('nav-lang-label');
-    if (navLabel) {
-      navLabel.textContent = lang === 'en' ? 'Русский (RU)' : 'English (EN)';
+    const navSel = document.getElementById('nav-lang-select');
+    if (navSel && navSel.value !== lang) {
+      navSel.value = lang;
     }
     const profSel = document.getElementById('profile-ui-lang');
     if (profSel && profSel.value !== lang) {
@@ -430,7 +565,7 @@
   }
 
   function setUiLang(lang) {
-    const normalized = lang === 'en' ? 'en' : 'ru';
+    const normalized = normalizeLang(lang);
     try {
       localStorage.setItem(STORAGE_KEY, normalized);
     } catch {}
@@ -448,26 +583,40 @@
     const lang = getUiLang();
     isApplying = true;
     try {
-      if (lang === 'en') {
-        applyTree(document.body, 'en');
+      if (lang !== 'ru') {
+        applyTree(document.body, lang);
       }
       updateControls(lang);
     } finally {
       isApplying = false;
     }
 
-    document.getElementById('ui-lang-toggle')?.addEventListener('click', () => {
-      setUiLang(getUiLang() === 'en' ? 'ru' : 'en');
+    document.getElementById('ui-lang-toggle')?.addEventListener('change', e => {
+      setUiLang(e.target.value);
     });
-    document.getElementById('nav-lang-toggle')?.addEventListener('click', () => {
-      setUiLang(getUiLang() === 'en' ? 'ru' : 'en');
+    document.getElementById('nav-lang-select')?.addEventListener('change', e => {
+      setUiLang(e.target.value);
     });
     document.getElementById('profile-ui-lang')?.addEventListener('change', e => {
       setUiLang(e.target.value);
     });
 
     const observer = new MutationObserver(mutations => {
-      if (isApplying || getUiLang() !== 'en') return;
+      const curLang = getUiLang();
+      if (isApplying || curLang === 'ru') return;
+      isApplying = true;
+      try {
+        for (const m of mutations) {
+          if (m.type === 'characterData') {
+            applyTree(m.target, curLang);
+          } else if (m.type === 'childList') {
+            for (const n of m.addedNodes) applyTree(n, curLang);
+          }
+        }
+      } finally {
+        isApplying = false;
+      }
+    });
       isApplying = true;
       try {
         for (const m of mutations) {

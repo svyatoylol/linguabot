@@ -102,12 +102,14 @@ public static class ExerciseEndpoints
             }
 
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            string uiLang = UiLanguageHelper.GetUiLang(ctx);
             var result = await adaptivePractice.GetPracticeExercisesAsync(
                 user.Id,
                 validation.Query,
                 aiProvider,
                 refresh ?? false,
-                ct);
+                ct,
+                uiLang);
             return Results.Ok(result);
         });
 
