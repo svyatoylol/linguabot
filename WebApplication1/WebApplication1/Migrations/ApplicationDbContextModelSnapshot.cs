@@ -17,10 +17,63 @@ namespace WebApplication1.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.4")
+                .HasAnnotation("ProductVersion", "8.0.11")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+            modelBuilder.Entity("LinguaBot.Models.DailyPlanItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ActionTarget")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DayDate")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsCompleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LanguageCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("StepIndex")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Subtitle")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("DailyPlanItems");
+                });
 
             modelBuilder.Entity("LinguaBot.Models.DetectedError", b =>
                 {
@@ -55,7 +108,7 @@ namespace WebApplication1.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("SessionId", "Category");
+                    b.HasIndex("SessionId");
 
                     b.ToTable("DetectedErrors");
                 });
@@ -68,6 +121,9 @@ namespace WebApplication1.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ErrorCount")
+                        .HasColumnType("integer");
 
                     b.Property<string>("OverallFeedback")
                         .IsRequired()
@@ -98,12 +154,18 @@ namespace WebApplication1.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AudioUrl")
+                        .HasColumnType("text");
+
                     b.Property<string>("Content")
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsVoice")
+                        .HasColumnType("boolean");
 
                     b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("uuid");
@@ -115,11 +177,16 @@ namespace WebApplication1.Migrations
                     b.Property<Guid>("SessionId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("UsedHint")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
 
                     b.HasIndex("ReplyToMessageId");
 
-                    b.HasIndex("SessionId", "CreatedAt");
+                    b.HasIndex("SessionId");
 
                     b.ToTable("DialogueMessages");
                 });
@@ -133,6 +200,9 @@ namespace WebApplication1.Migrations
                     b.Property<DateTime?>("FinishedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("IndependentTurnsCount")
+                        .HasColumnType("integer");
+
                     b.Property<string>("LanguageCode")
                         .IsRequired()
                         .HasColumnType("text");
@@ -141,7 +211,15 @@ namespace WebApplication1.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("Scenario")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ScenarioTitle")
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -152,14 +230,70 @@ namespace WebApplication1.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<int>("UsedHintsCount")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("StartedAt");
+
                     b.HasIndex("UserId");
 
                     b.ToTable("DialogueSessions");
+                });
+
+            modelBuilder.Entity("LinguaBot.Models.DictionaryWord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ConsecutiveCorrectAnswers")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContextPhrase")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsMastered")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LanguageCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("NextReviewAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("RepetitionIntervalDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Transcription")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Translation")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Word")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Word", "LanguageCode");
+
+                    b.ToTable("DictionaryWords");
                 });
 
             modelBuilder.Entity("LinguaBot.Models.Exercise", b =>
@@ -167,6 +301,13 @@ namespace WebApplication1.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<string>("AudioText")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<string>("CorrectAnswer")
                         .IsRequired()
@@ -182,6 +323,14 @@ namespace WebApplication1.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("LanguageCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Level")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("Options")
                         .IsRequired()
                         .HasColumnType("text");
@@ -193,7 +342,7 @@ namespace WebApplication1.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<Guid>("SessionId")
+                    b.Property<Guid?>("SessionId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Type")
@@ -204,7 +353,7 @@ namespace WebApplication1.Migrations
 
                     b.HasIndex("DetectedErrorId");
 
-                    b.HasIndex("SessionId", "Order");
+                    b.HasIndex("SessionId");
 
                     b.ToTable("Exercises");
                 });
@@ -224,15 +373,65 @@ namespace WebApplication1.Migrations
                     b.Property<bool>("IsCorrect")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("UsedHint")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("UserAnswer")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("ExerciseId", "AttemptedAt");
+                    b.HasIndex("ExerciseId");
 
                     b.ToTable("ExerciseAttempts");
+                });
+
+            modelBuilder.Entity("LinguaBot.Models.PersonalRecommendation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LanguageCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("RecommendedAction")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TargetId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("UserId", "LanguageCode");
+
+                    b.ToTable("Recommendations");
                 });
 
             modelBuilder.Entity("LinguaBot.Models.PlacementTestAnswer", b =>
@@ -261,7 +460,8 @@ namespace WebApplication1.Migrations
 
                     b.HasIndex("PlacementTestQuestionId");
 
-                    b.HasIndex("PlacementTestSessionId", "AnsweredAt");
+                    b.HasIndex("PlacementTestSessionId", "PlacementTestQuestionId")
+                        .IsUnique();
 
                     b.ToTable("PlacementTestAnswers");
                 });
@@ -362,11 +562,85 @@ namespace WebApplication1.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("DaysLearning")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Email")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastActiveDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PasswordHash")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Phone")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("RemindersEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("RemindersTime")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("StreakDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TimeZone")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAt");
 
+                    b.HasIndex("Email");
+
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("LinguaBot.Models.UserAchievement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Icon")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("UnlockedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("Achievements");
                 });
 
             modelBuilder.Entity("LinguaBot.Models.UserLanguageProfile", b =>
@@ -381,6 +655,9 @@ namespace WebApplication1.Migrations
                     b.Property<string>("CurrentLevel")
                         .HasColumnType("text");
 
+                    b.Property<int>("GrammarScore")
+                        .HasColumnType("integer");
+
                     b.Property<bool>("IsPlacementCompleted")
                         .HasColumnType("boolean");
 
@@ -394,12 +671,24 @@ namespace WebApplication1.Migrations
                     b.Property<DateTime?>("LastTestedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("PhoneticsScore")
+                        .HasColumnType("integer");
+
                     b.Property<string>("SelectedLevel")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<int>("SpeakingScore")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
+
+                    b.Property<int>("VocabScore")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("WritingScore")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
@@ -413,6 +702,9 @@ namespace WebApplication1.Migrations
                 {
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("GeminiApiKey")
+                        .HasColumnType("text");
 
                     b.Property<string>("LearningLanguage")
                         .IsRequired()
@@ -429,6 +721,17 @@ namespace WebApplication1.Migrations
                     b.HasKey("UserId");
 
                     b.ToTable("UserSettings");
+                });
+
+            modelBuilder.Entity("LinguaBot.Models.DailyPlanItem", b =>
+                {
+                    b.HasOne("LinguaBot.Models.User", "User")
+                        .WithMany("DailyPlanItems")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("LinguaBot.Models.DetectedError", b =>
@@ -458,7 +761,7 @@ namespace WebApplication1.Migrations
                     b.HasOne("LinguaBot.Models.DialogueMessage", "ReplyToMessage")
                         .WithMany("Replies")
                         .HasForeignKey("ReplyToMessageId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("LinguaBot.Models.DialogueSession", "Session")
                         .WithMany("Messages")
@@ -482,6 +785,17 @@ namespace WebApplication1.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("LinguaBot.Models.DictionaryWord", b =>
+                {
+                    b.HasOne("LinguaBot.Models.User", "User")
+                        .WithMany("DictionaryWords")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("LinguaBot.Models.Exercise", b =>
                 {
                     b.HasOne("LinguaBot.Models.DetectedError", "DetectedError")
@@ -492,8 +806,7 @@ namespace WebApplication1.Migrations
                     b.HasOne("LinguaBot.Models.DialogueSession", "Session")
                         .WithMany("Exercises")
                         .HasForeignKey("SessionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("DetectedError");
 
@@ -509,6 +822,17 @@ namespace WebApplication1.Migrations
                         .IsRequired();
 
                     b.Navigation("Exercise");
+                });
+
+            modelBuilder.Entity("LinguaBot.Models.PersonalRecommendation", b =>
+                {
+                    b.HasOne("LinguaBot.Models.User", "User")
+                        .WithMany("Recommendations")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("LinguaBot.Models.PlacementTestAnswer", b =>
@@ -556,6 +880,17 @@ namespace WebApplication1.Migrations
                         .IsRequired();
 
                     b.Navigation("LanguageProfile");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("LinguaBot.Models.UserAchievement", b =>
+                {
+                    b.HasOne("LinguaBot.Models.User", "User")
+                        .WithMany("Achievements")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.Navigation("User");
                 });
@@ -622,9 +957,17 @@ namespace WebApplication1.Migrations
 
             modelBuilder.Entity("LinguaBot.Models.User", b =>
                 {
+                    b.Navigation("Achievements");
+
+                    b.Navigation("DailyPlanItems");
+
+                    b.Navigation("DictionaryWords");
+
                     b.Navigation("LanguageProfiles");
 
                     b.Navigation("PlacementTests");
+
+                    b.Navigation("Recommendations");
 
                     b.Navigation("Sessions");
 

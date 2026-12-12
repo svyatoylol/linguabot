@@ -1,3 +1,5 @@
+using LinguaBot.Endpoints;
+using LinguaBot.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -41,13 +43,14 @@ namespace WebApplication1.Services.Chat
         /// </summary>
         public static IEndpointRouteBuilder MapChatEndpoints(this IEndpointRouteBuilder app)
         {
-            app.MapPost("/api/chat", async (ChatRequest request, IChatService chatService, CancellationToken ct) =>
+            app.MapPost("/api/chat", async (ChatRequest request, HttpContext ctx, LinguaDataStore store, IChatService chatService, CancellationToken ct) =>
             {
-                var result = await chatService.ProcessMessageAsync(request, ct);
+                var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+                var result = await chatService.ProcessMessageAsync(request, user.Id, ct);
 
                 if (!result.IsSuccess)
                 {
-                    return Results.Json(new { text = result.Error }, statusCode: result.StatusCode);
+                    return Results.Json(new { text = result.Error, error = result.Error }, statusCode: result.StatusCode);
                 }
 
                 return Results.Ok(new { text = result.Text });

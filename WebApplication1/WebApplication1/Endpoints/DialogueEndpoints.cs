@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LinguaBot.Models;
 using LinguaBot.Services;
 
@@ -113,7 +114,9 @@ public static class DialogueEndpoints
         // 3. Получение состояния диалога
         app.MapGet("/api/dialogues/{sessionId:guid}", (Guid sessionId, HttpContext ctx, LinguaDataStore store, ScenarioCatalog catalog) =>
         {
-            if (!store.Sessions.TryGetValue(sessionId, out var session))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var session) ||
+                (session.UserId != Guid.Empty && session.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Диалог не найден." });
             }
@@ -168,12 +171,19 @@ public static class DialogueEndpoints
             IntelligentLanguageEngine engine,
             CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Content))
+            if (req == null || string.IsNullOrWhiteSpace(req.Content))
             {
                 return Results.BadRequest(new { error = "Сообщение не может быть пустым." });
             }
 
-            if (!store.Sessions.TryGetValue(sessionId, out var session))
+            if (req.Content.Trim().Length > 2000)
+            {
+                return Results.BadRequest(new { error = "Сообщение не должно превышать 2000 символов." });
+            }
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var session) ||
+                (session.UserId != Guid.Empty && session.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Диалог не найден." });
             }
@@ -232,6 +242,7 @@ public static class DialogueEndpoints
                 prompt.AppendLine($"Dialogue scenario: {session.Scenario}");
                 prompt.AppendLine($"Learning language: {session.LanguageCode}");
                 prompt.AppendLine($"User level: {session.Level}");
+                prompt.AppendLine("Tip language: Russian (any 💡 tip/feedback line MUST be written in Russian).");
                 if (session.Mode == "NoCheatSheet") prompt.AppendLine("Mode: NoCheatSheet (test user's spontaneous formulation)");
                 if (scenario != null)
                 {
@@ -249,6 +260,8 @@ public static class DialogueEndpoints
             {
                 botReply = engine.GenerateDialogueReply(session.Scenario, session.LanguageCode, session.Level, userMsg.Content, history.Count, session.Mode == "NoCheatSheet");
             }
+
+            botReply = NormalizeHintFormatting(botReply);
 
             // Проверка на ошибки и деликатная обратная связь без перебивания
             var detectedErr = engine.QuickDetectError(userMsg.Content, session.LanguageCode);
@@ -269,7 +282,9 @@ public static class DialogueEndpoints
                     store.Errors[de.Id] = de;
                 }
 
-                if (!botReply.Contains("💡") && !botReply.Contains("Подсказка") && !botReply.Contains("Tip"))
+                if (!botReply.Contains("💡") &&
+                    !botReply.Contains("Подсказка", StringComparison.OrdinalIgnoreCase) &&
+                    !botReply.Contains("Tip", StringComparison.OrdinalIgnoreCase))
                 {
                     botReply += $"\n\n💡 Небольшая подсказка: Вместо «{detectedErr.OriginalText}» естественнее сказать «{detectedErr.CorrectedText}». {detectedErr.Explanation}";
                 }
@@ -323,9 +338,11 @@ public static class DialogueEndpoints
         });
 
         // 5. Контекстная подсказка (опорные слова и фраза)
-        app.MapGet("/api/dialogues/{sessionId:guid}/hints", (Guid sessionId, LinguaDataStore store, IntelligentLanguageEngine engine) =>
+        app.MapGet("/api/dialogues/{sessionId:guid}/hints", (Guid sessionId, HttpContext ctx, LinguaDataStore store, IntelligentLanguageEngine engine) =>
         {
-            if (!store.Sessions.TryGetValue(sessionId, out var session))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var session) ||
+                (session.UserId != Guid.Empty && session.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Диалог не найден." });
             }
@@ -341,7 +358,9 @@ public static class DialogueEndpoints
         // 6. Завершение диалога и запуск анализа
         app.MapPost("/api/dialogues/{sessionId:guid}/finish", async (Guid sessionId, HttpContext ctx, LinguaDataStore store, DialogueAnalysisService analysisService, CancellationToken ct) =>
         {
-            if (!store.Sessions.TryGetValue(sessionId, out var session))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var session) ||
+                (session.UserId != Guid.Empty && session.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Диалог не найден." });
             }
@@ -351,7 +370,6 @@ public static class DialogueEndpoints
 
             var analysis = await analysisService.AnalyzeAsync(sessionId, ct);
 
-            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             store.RecordUserActivity(user.Id, session.LanguageCode, "speaking", 4, isTaskCompleted: true);
             store.CompleteDailyPlanStep(user.Id, "dialogue", session.LanguageCode);
             store.UpdateRecommendationsFromErrors(user.Id, session.LanguageCode);
@@ -366,9 +384,11 @@ public static class DialogueEndpoints
         });
 
         // 7. Получение анализа диалога и разбора ошибок
-        app.MapGet("/api/dialogues/{sessionId:guid}/analysis", async (Guid sessionId, LinguaDataStore store, DialogueAnalysisService analysisService, CancellationToken ct) =>
+        app.MapGet("/api/dialogues/{sessionId:guid}/analysis", async (Guid sessionId, HttpContext ctx, LinguaDataStore store, DialogueAnalysisService analysisService, CancellationToken ct) =>
         {
-            if (!store.Sessions.TryGetValue(sessionId, out var session))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var session) ||
+                (session.UserId != Guid.Empty && session.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Диалог не найден." });
             }
@@ -405,12 +425,12 @@ public static class DialogueEndpoints
         // 8. Режим «Без заготовки»: окно «Новая попытка»
         app.MapPost("/api/dialogues/{sessionId:guid}/retry", (Guid sessionId, HttpContext ctx, LinguaDataStore store, ScenarioCatalog catalog) =>
         {
-            if (!store.Sessions.TryGetValue(sessionId, out var prevSession))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Sessions.TryGetValue(sessionId, out var prevSession) ||
+                (prevSession.UserId != Guid.Empty && prevSession.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Исходный диалог не найден." });
             }
-
-            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
 
             // Создаем новую сессию в режиме "NoCheatSheet"
             var newSession = new DialogueSession
@@ -433,9 +453,13 @@ public static class DialogueEndpoints
             };
 
             newSession.Messages.Add(welcome);
-            store.Sessions[newSession.Id] = newSession;
-            store.Messages[welcome.Id] = welcome;
-            store.SaveToDisk();
+            lock (store.SyncRoot)
+            {
+                user.Sessions.Add(newSession);
+                store.Sessions[newSession.Id] = newSession;
+                store.Messages[welcome.Id] = welcome;
+                store.SaveToDisk();
+            }
 
             return Results.Ok(new
             {
@@ -483,6 +507,138 @@ public static class DialogueEndpoints
 
             return Results.Ok(new { history });
         });
+
+        // 7. Перевод всего сообщения чата на родной язык пользователя
+        app.MapPost("/api/dialogues/translate", async (
+            TranslateMessageRequest req,
+            HttpContext ctx,
+            LinguaDataStore store,
+            IAiProviderService ai,
+            GeminiService gemini,
+            CancellationToken ct) =>
+        {
+            if (req == null || string.IsNullOrWhiteSpace(req.Text))
+            {
+                return Results.BadRequest(new { error = "Текст для перевода не может быть пустым." });
+            }
+
+            string cleanText = req.Text.Trim();
+            if (cleanText.Length > 1500)
+            {
+                return Results.BadRequest(new { error = "Сообщение слишком длинное (максимум 1500 символов)." });
+            }
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            string fromLang = !string.IsNullOrWhiteSpace(req.FromLang)
+                ? req.FromLang.Trim().ToLowerInvariant()
+                : (user.Settings.LearningLanguage ?? "en");
+            string toLang = !string.IsNullOrWhiteSpace(req.ToLang)
+                ? req.ToLang.Trim().ToLowerInvariant()
+                : (user.Settings.NativeLanguage ?? "ru");
+
+            string toLangName = toLang switch
+            {
+                "ru" => "Russian",
+                "en" => "English",
+                "es" => "Spanish",
+                "fr" => "French",
+                "de" => "German",
+                "pl" => "Polish",
+                "it" => "Italian",
+                "pt" => "Portuguese",
+                "zh" => "Chinese",
+                "ja" => "Japanese",
+                _ => toLang
+            };
+
+            async Task<string> TranslatePartAsync(string part)
+            {
+                if (string.IsNullOrWhiteSpace(part)) return string.Empty;
+                string? res = null;
+                if (ai.HasLiveAiConfigured(user))
+                {
+                    try
+                    {
+                        string systemPrompt = $"You are a professional translator. Translate the user's text naturally and accurately into {toLangName}. Return ONLY the {toLangName} translation without quotes, markdown, or extra commentary.";
+                        string userPrompt = $"Translate into {toLangName}: {part}";
+                        res = await ai.GenerateReplyAsync(systemPrompt, userPrompt, user, ct);
+                    }
+                    catch
+                    {
+                        res = null;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(res))
+                {
+                    var fallback = await gemini.TranslateAndExplainWordAsync(part, fromLang, toLang, null, user, ct);
+                    res = fallback.translation;
+                }
+                return (res ?? string.Empty).Trim();
+            }
+
+            string translated;
+            int bulbIdx = cleanText.IndexOf("💡", StringComparison.Ordinal);
+            if (bulbIdx >= 0)
+            {
+                string mainPart = cleanText[..bulbIdx].Trim();
+                string tipPart = cleanText[(bulbIdx + "💡".Length)..].Trim();
+                var mainTask = TranslatePartAsync(mainPart);
+                var tipTask = TranslatePartAsync(tipPart);
+                await Task.WhenAll(mainTask, tipTask);
+                string trMain = mainTask.Result;
+                string trTip = tipTask.Result;
+                translated = !string.IsNullOrWhiteSpace(trMain) && !string.IsNullOrWhiteSpace(trTip)
+                    ? $"{trMain}\n\n💡 {trTip}"
+                    : !string.IsNullOrWhiteSpace(trTip)
+                        ? $"💡 {trTip}"
+                        : trMain;
+            }
+            else
+            {
+                translated = await TranslatePartAsync(cleanText);
+            }
+
+            return Results.Ok(new
+            {
+                text = cleanText,
+                translation = translated.Trim(),
+                fromLang,
+                toLang
+            });
+        });
+    }
+
+    public static string NormalizeHintFormatting(string reply)
+    {
+        if (string.IsNullOrWhiteSpace(reply)) return reply;
+
+        // Если уже есть 💡 — только убираем лишние markdown-звёздочки вокруг подсказки
+        int bulbIdx = reply.IndexOf("💡", StringComparison.Ordinal);
+        if (bulbIdx >= 0)
+        {
+            var mainPart = reply[..bulbIdx].TrimEnd();
+            var tipPart = reply[bulbIdx..].Replace("**", "").Replace("*", "").Trim();
+            return string.IsNullOrEmpty(mainPart) ? tipPart : $"{mainPart}\n\n{tipPart}";
+        }
+
+        // Преобразуем *(Tip: ...)*, (Tip: ...), **Tip:** ..., *(Подсказка: ...)*, **Подсказка:** ... в "\n\n💡 Небольшая подсказка: ..."
+        var match = Regex.Match(
+            reply,
+            @"(?:\r?\n)*\s*\*{0,2}\(?\s*(?:Tip|Gentle\s+tip|Подсказка|Небольшая\s+подсказка)\s*:\s*\*{0,2}\s*(.+?)\s*\)?\*{0,2}\s*$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+        if (match.Success)
+        {
+            var mainPart = reply[..match.Index].TrimEnd();
+            var tipBody = match.Groups[1].Value.Trim().TrimEnd(')').Trim('*', ' ');
+            if (!string.IsNullOrWhiteSpace(tipBody))
+            {
+                var normalizedTip = $"💡 Небольшая подсказка: {tipBody}";
+                return string.IsNullOrEmpty(mainPart) ? normalizedTip : $"{mainPart}\n\n{normalizedTip}";
+            }
+        }
+
+        return reply;
     }
 }
 
@@ -568,4 +724,10 @@ public record SendMessageRequest(
     bool? UsedHint = false,
     bool? IsVoice = false,
     Guid? ReplyToMessageId = null
+);
+
+public record TranslateMessageRequest(
+    string Text,
+    string? FromLang = null,
+    string? ToLang = null
 );

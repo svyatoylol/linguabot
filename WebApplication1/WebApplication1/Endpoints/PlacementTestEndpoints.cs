@@ -30,12 +30,15 @@ public static class PlacementTestEndpoints
                 profile = user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == lang);
                 if (profile == null)
                 {
+                    var initialLevel = lang.Equals(user.Settings.LearningLanguage, StringComparison.OrdinalIgnoreCase)
+                        ? user.Settings.Level
+                        : (lang == "ru" ? "C1" : "A1-A2");
                     profile = new UserLanguageProfile
                     {
                         UserId = user.Id,
                         LanguageCode = lang,
-                        SelectedLevel = user.Settings.Level,
-                        CurrentLevel = user.Settings.Level
+                        SelectedLevel = initialLevel,
+                        CurrentLevel = initialLevel
                     };
                     user.LanguageProfiles.Add(profile);
                 }
@@ -55,7 +58,7 @@ public static class PlacementTestEndpoints
                 }
             }
 
-            var generatedQuestions = await generator.GenerateAsync(lang, user.Settings.Level, cancellationToken);
+            var generatedQuestions = await generator.GenerateAsync(lang, profile.SelectedLevel, cancellationToken);
             if (generatedQuestions == null || generatedQuestions.Count == 0)
             {
                 var fallbackQuestions = engine.GeneratePlacementQuestions(user.Id, lang);
@@ -119,7 +122,9 @@ public static class PlacementTestEndpoints
             HttpContext context,
             LinguaDataStore store) =>
         {
-            if (!store.PlacementTests.TryGetValue(testId, out var test))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
+            if (!store.PlacementTests.TryGetValue(testId, out var test) ||
+                (test.UserId != Guid.Empty && test.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Тест не найден." });
             }
@@ -139,7 +144,14 @@ public static class PlacementTestEndpoints
             HttpContext context,
             LinguaDataStore store) =>
         {
-            if (!store.PlacementTests.TryGetValue(testId, out var test))
+            if (request == null || string.IsNullOrWhiteSpace(request.Answer))
+            {
+                return Results.BadRequest(new { error = "Ответ не может быть пустым." });
+            }
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
+            if (!store.PlacementTests.TryGetValue(testId, out var test) ||
+                (test.UserId != Guid.Empty && test.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Тест не найден." });
             }
@@ -155,28 +167,31 @@ public static class PlacementTestEndpoints
                 return Results.NotFound(new { error = "Вопрос не найден." });
             }
 
-            if (test.Answers.Any(a => a.PlacementTestQuestionId == question.Id))
-            {
-                return Results.Conflict(new { error = "На этот вопрос уже дан ответ." });
-            }
-
             bool isCorrect = Normalize(question.CorrectAnswer) == Normalize(request.Answer);
+            int answeredCount;
 
-            var answer = new PlacementTestAnswer
+            lock (store.SyncRoot)
             {
-                PlacementTestSessionId = test.Id,
-                PlacementTestQuestionId = question.Id,
-                UserAnswer = request.Answer.Trim(),
-                IsCorrect = isCorrect,
-                AnsweredAt = DateTime.UtcNow
-            };
+                if (test.Answers.Any(a => a.PlacementTestQuestionId == question.Id))
+                {
+                    return Results.Conflict(new { error = "На этот вопрос уже дан ответ." });
+                }
 
-            test.Answers.Add(answer);
-            if (isCorrect) test.CorrectAnswers++;
+                var answer = new PlacementTestAnswer
+                {
+                    PlacementTestSessionId = test.Id,
+                    PlacementTestQuestionId = question.Id,
+                    UserAnswer = request.Answer.Trim(),
+                    IsCorrect = isCorrect,
+                    AnsweredAt = DateTime.UtcNow
+                };
 
-            store.SaveToDisk();
+                test.Answers.Add(answer);
+                if (isCorrect) test.CorrectAnswers++;
 
-            int answeredCount = test.Answers.Select(a => a.PlacementTestQuestionId).Distinct().Count();
+                store.SaveToDisk();
+                answeredCount = test.Answers.Select(a => a.PlacementTestQuestionId).Distinct().Count();
+            }
 
             return Results.Ok(new
             {
@@ -201,12 +216,12 @@ public static class PlacementTestEndpoints
             HttpContext context,
             LinguaDataStore store) =>
         {
-            if (!store.PlacementTests.TryGetValue(testId, out var test))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
+            if (!store.PlacementTests.TryGetValue(testId, out var test) ||
+                (test.UserId != Guid.Empty && test.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Тест не найден." });
             }
-
-            var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
 
             if (test.Status == "Completed")
             {
@@ -290,17 +305,22 @@ public static class PlacementTestEndpoints
                     }
                 }
 
-                // Обновляем текущий уровень пользователя и его профиль
-                user.Settings.Level = resultLevel;
+                // Обновляем профиль протестированного языка и (только если он активный) user.Settings.Level
                 var profile = user.LanguageProfiles.FirstOrDefault(p => p.Id == test.LanguageProfileId)
                     ?? user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == user.Settings.LearningLanguage);
 
+                if (profile != null && !string.IsNullOrWhiteSpace(profile.LanguageCode))
+                {
+                    lang = profile.LanguageCode;
+                }
+
+                if (string.Equals(lang, user.Settings.LearningLanguage, StringComparison.OrdinalIgnoreCase))
+                {
+                    user.Settings.Level = resultLevel;
+                }
+
                 if (profile != null)
                 {
-                    if (!string.IsNullOrWhiteSpace(profile.LanguageCode))
-                    {
-                        lang = profile.LanguageCode;
-                    }
                     profile.CurrentLevel = resultLevel;
                     profile.SelectedLevel = resultLevel;
                     profile.IsPlacementCompleted = true;
@@ -372,12 +392,13 @@ public static class PlacementTestEndpoints
             HttpContext context,
             LinguaDataStore store) =>
         {
-            if (!store.PlacementTests.TryGetValue(testId, out var test))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
+            if (!store.PlacementTests.TryGetValue(testId, out var test) ||
+                (test.UserId != Guid.Empty && test.UserId != user.Id))
             {
                 return Results.NotFound(new { error = "Тест не найден." });
             }
 
-            var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
             return Results.Ok(BuildResultResponse(test, user));
         };
 
@@ -435,20 +456,28 @@ public static class PlacementTestEndpoints
     {
         int total = Math.Max(1, test.TotalQuestions);
         int correct = test.CorrectAnswers;
+        var profile = user.LanguageProfiles.FirstOrDefault(p => p.Id == test.LanguageProfileId);
+        string lang = !string.IsNullOrWhiteSpace(profile?.LanguageCode)
+            ? profile.LanguageCode
+            : user.Settings.LearningLanguage;
+        string level = test.ResultLevel
+            ?? profile?.CurrentLevel
+            ?? profile?.SelectedLevel
+            ?? user.Settings.Level;
 
         return new
         {
             test.Id,
             test.Status,
-            LanguageCode = user.Settings.LearningLanguage,
-            CurrentLevel = test.ResultLevel ?? user.Settings.Level,
+            LanguageCode = lang,
+            CurrentLevel = level,
             test.TotalQuestions,
             test.CorrectAnswers,
             BasicCorrect = basic ?? Math.Min(4, correct),
             IntermediateCorrect = intermediate ?? Math.Max(0, Math.Min(4, correct - 4)),
             AdvancedCorrect = advanced ?? Math.Max(0, correct - 8),
             Score = Math.Round((double)correct / total * 100),
-            Recommendation = $"Ваш уровень владения языком определён как {test.ResultLevel ?? user.Settings.Level}. Рекомендуем начать со сценариев повседневного общения и оттачивать спонтанную речь в режиме «Без заготовки»."
+            Recommendation = $"Ваш уровень владения языком определён как {level}. Рекомендуем начать со сценариев повседневного общения и оттачивать спонтанную речь в режиме «Без заготовки»."
         };
     }
 }

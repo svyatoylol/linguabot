@@ -132,40 +132,44 @@ public class AiProviderService : IAiProviderService
         _store = store;
         _logger = logger;
 
-        // Применяем настройки из секции "Ai" в appsettings.json или CodeDefaultProvider
-        string configuredProvider = _configuration["Ai:Provider"]?.Trim() ?? "";
-        string configuredModel = _configuration["Ai:Model"]?.Trim() ?? "";
-        string configuredKey = _configuration["Ai:ApiKey"]?.Trim() ?? "";
-        string configuredBaseUrl = _configuration["Ai:BaseUrl"]?.Trim() ?? "";
-
-        string activeProvider = !string.IsNullOrWhiteSpace(configuredProvider)
-            ? configuredProvider.ToLowerInvariant()
-            : CodeDefaultProvider.ToLowerInvariant();
-
-        _store.CurrentAiSettings.Provider = activeProvider;
-
-        var preset = Presets.FirstOrDefault(p => p.Id == activeProvider);
-        if (!string.IsNullOrWhiteSpace(configuredModel))
+        // Применяем настройки из секции "Ai" в appsettings.json или CodeDefaultProvider,
+        // только если настройки ещё не были переопределены через API (/api/settings/ai)
+        if (!_store.CurrentAiSettings.HasRuntimeOverride)
         {
-            _store.CurrentAiSettings.Model = configuredModel;
-        }
-        else
-        {
-            _store.CurrentAiSettings.Model = preset?.DefaultModel ?? CodeDefaultModel;
-        }
+            string configuredProvider = _configuration["Ai:Provider"]?.Trim() ?? "";
+            string configuredModel = _configuration["Ai:Model"]?.Trim() ?? "";
+            string configuredKey = _configuration["Ai:ApiKey"]?.Trim() ?? "";
+            string configuredBaseUrl = _configuration["Ai:BaseUrl"]?.Trim() ?? "";
 
-        if (!string.IsNullOrWhiteSpace(configuredKey))
-        {
-            _store.CurrentAiSettings.ApiKey = configuredKey;
-        }
+            string activeProvider = !string.IsNullOrWhiteSpace(configuredProvider)
+                ? configuredProvider.ToLowerInvariant()
+                : CodeDefaultProvider.ToLowerInvariant();
 
-        if (!string.IsNullOrWhiteSpace(configuredBaseUrl))
-        {
-            _store.CurrentAiSettings.BaseUrl = configuredBaseUrl;
-        }
-        else if (string.IsNullOrWhiteSpace(_store.CurrentAiSettings.BaseUrl))
-        {
-            _store.CurrentAiSettings.BaseUrl = preset?.DefaultBaseUrl ?? "";
+            _store.CurrentAiSettings.Provider = activeProvider;
+
+            var preset = Presets.FirstOrDefault(p => p.Id == activeProvider);
+            if (!string.IsNullOrWhiteSpace(configuredModel))
+            {
+                _store.CurrentAiSettings.Model = configuredModel;
+            }
+            else
+            {
+                _store.CurrentAiSettings.Model = preset?.DefaultModel ?? CodeDefaultModel;
+            }
+
+            if (!string.IsNullOrWhiteSpace(configuredKey))
+            {
+                _store.CurrentAiSettings.ApiKey = configuredKey;
+            }
+
+            if (!string.IsNullOrWhiteSpace(configuredBaseUrl))
+            {
+                _store.CurrentAiSettings.BaseUrl = configuredBaseUrl;
+            }
+            else if (string.IsNullOrWhiteSpace(_store.CurrentAiSettings.BaseUrl))
+            {
+                _store.CurrentAiSettings.BaseUrl = preset?.DefaultBaseUrl ?? "";
+            }
         }
     }
 
@@ -294,6 +298,7 @@ public class AiProviderService : IAiProviderService
             current.FallbackToLocalEngine = request.FallbackToLocalEngine.Value;
         }
 
+        current.HasRuntimeOverride = true;
         _store.SaveToDisk();
         _logger.LogInformation("AI Settings updated: Provider={Provider}, Model={Model}, BaseUrl={BaseUrl}",
             current.Provider, current.Model, current.BaseUrl);
@@ -314,6 +319,10 @@ public class AiProviderService : IAiProviderService
         if (!string.IsNullOrWhiteSpace(_runtimeProviderOverride))
         {
             provider = _runtimeProviderOverride;
+        }
+        else if (settings.HasRuntimeOverride && !string.IsNullOrWhiteSpace(settings.Provider))
+        {
+            provider = settings.Provider.ToLowerInvariant();
         }
         else if (!string.IsNullOrWhiteSpace(configuredProvider))
         {
@@ -336,6 +345,10 @@ public class AiProviderService : IAiProviderService
         {
             model = _runtimeModelOverride;
         }
+        else if (settings.HasRuntimeOverride && !string.IsNullOrWhiteSpace(settings.Model))
+        {
+            model = settings.Model;
+        }
         else if (!string.IsNullOrWhiteSpace(configuredModel))
         {
             model = configuredModel;
@@ -354,6 +367,10 @@ public class AiProviderService : IAiProviderService
         if (!string.IsNullOrWhiteSpace(_runtimeBaseUrlOverride))
         {
             baseUrl = _runtimeBaseUrlOverride;
+        }
+        else if (settings.HasRuntimeOverride)
+        {
+            baseUrl = settings.BaseUrl ?? preset?.DefaultBaseUrl ?? "";
         }
         else if (!string.IsNullOrWhiteSpace(configuredBaseUrl))
         {

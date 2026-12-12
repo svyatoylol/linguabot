@@ -2,6 +2,7 @@
 using LinguaBot.Models;
 using LinguaBot.Models.Analysis;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace LinguaBot.Services;
 
@@ -10,15 +11,18 @@ public class DialogueAnalysisService
     private readonly ApplicationDbContext _db;
     private readonly IntelligentLanguageEngine _engine;
     private readonly LinguaDataStore _store;
+    private readonly ILogger<DialogueAnalysisService>? _logger;
 
     public DialogueAnalysisService(
         ApplicationDbContext db,
         IntelligentLanguageEngine engine,
-        LinguaDataStore store)
+        LinguaDataStore store,
+        ILogger<DialogueAnalysisService>? logger = null)
     {
         _db = db;
         _engine = engine;
         _store = store;
+        _logger = logger;
     }
 
     public async Task<DialogueAnalysis> AnalyzeAsync(
@@ -91,20 +95,38 @@ public class DialogueAnalysisService
         {
             try
             {
-                var dbSession = await _db.DialogueSessions.FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
-                if (dbSession != null)
+                var dbReady = await DbSyncHelper.EnsureSessionGraphAsync(_db, _store, sessionId, cancellationToken);
+                if (dbReady)
                 {
-                    var existing = await _db.DialogueAnalyses.FirstOrDefaultAsync(a => a.SessionId == sessionId, cancellationToken);
-                    if (existing == null)
+                    await DbSyncHelper.EnsureDetectedErrorsAsync(_db, _store, sessionId, null, cancellationToken);
+
+                    var exists = await _db.DialogueAnalyses
+                        .AsNoTracking()
+                        .AnyAsync(a => a.SessionId == sessionId, cancellationToken);
+                    if (!exists)
                     {
-                        _db.DialogueAnalyses.Add(analysis);
+                        _db.DialogueAnalyses.Add(new DialogueAnalysis
+                        {
+                            Id = analysis.Id,
+                            SessionId = analysis.SessionId,
+                            OverallFeedback = analysis.OverallFeedback,
+                            Strengths = analysis.Strengths,
+                            RecommendedLevel = analysis.RecommendedLevel,
+                            ErrorCount = analysis.ErrorCount,
+                            CreatedAt = DbSyncHelper.NormalizeUtc(analysis.CreatedAt)
+                        });
                         await _db.SaveChangesAsync(cancellationToken);
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                _store.IsDatabaseAvailable = false;
+                _logger?.LogWarning(ex, "DialogueAnalysisService: DB sync failed for session {SessionId}", sessionId);
+                _db.ChangeTracker.Clear();
+                if (DbSyncHelper.IsTransientDbConnectionFailure(ex))
+                {
+                    _store.IsDatabaseAvailable = false;
+                }
             }
         }
 

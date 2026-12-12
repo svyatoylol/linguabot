@@ -7,6 +7,19 @@ using Microsoft.Extensions.Options;
 
 namespace VoiceService
 {
+    public class TtsUnavailableException : Exception
+    {
+        public string ReasonCode { get; }
+        public string? Language { get; }
+
+        public TtsUnavailableException(string reasonCode, string message, string? language = null, Exception? innerException = null)
+            : base(message, innerException)
+        {
+            ReasonCode = reasonCode;
+            Language = language;
+        }
+    }
+
     /// <summary>
     /// Реализация сервиса синтеза речи на базе локального легковесного движка Piper TTS.
     /// Поддерживает русский, польский, английский и любые другие языки, настроенные через ONNX-модели.
@@ -89,10 +102,12 @@ namespace VoiceService
             }
             catch (Win32Exception ex)
             {
-                throw new InvalidOperationException(
+                throw new TtsUnavailableException(
+                    "tts_binary_missing",
                     $"Исполняемый файл Piper TTS ('{exePath}') не найден или не может быть запущен. " +
-                    "Убедитесь, что Piper установлен на сервере (например, 'pip install piper-tts' или бинарник помещен в PATH), " +
-                    "либо задайте корректный путь в секции конфигурации 'PiperTTS:ExecutablePath'.", ex);
+                    "Используйте клиентский синтез речи (browser-tts).",
+                    language ?? _options.DefaultLanguage,
+                    ex);
             }
 
             if (process == null)
@@ -169,10 +184,10 @@ namespace VoiceService
 
             if (!File.Exists(fullModelPath))
             {
-                throw new FileNotFoundException(
-                    $"Файл модели Piper TTS не найден: '{fullModelPath}'. " +
-                    $"Поместите файл модели ({Path.GetFileName(fullModelPath)}) и файл конфига ({Path.GetFileName(fullModelPath)}.json) в папку '{baseDir}'.",
-                    fullModelPath);
+                throw new TtsUnavailableException(
+                    "tts_model_missing",
+                    $"Файл модели Piper TTS не найден: '{Path.GetFileName(fullModelPath)}'. Используйте клиентский синтез речи (browser-tts).",
+                    requestedLang);
             }
 
             return fullModelPath;
@@ -189,26 +204,48 @@ namespace VoiceService
                 exe = "piper";
             }
 
-            if (!Path.IsPathRooted(exe))
+            if (Path.IsPathRooted(exe))
             {
-                var candidates = new[]
-                {
-                    Path.Combine(_environment.ContentRootPath, exe),
-                    Path.Combine(_environment.ContentRootPath, exe + ".exe"),
-                    Path.Combine(_environment.ContentRootPath, "piper", "piper.exe"),
-                    Path.Combine(_environment.ContentRootPath, "piper.exe")
-                };
+                if (File.Exists(exe)) return exe;
+                throw new TtsUnavailableException(
+                    "tts_binary_missing",
+                    $"Исполняемый файл Piper TTS не найден по пути '{exe}'. Используйте клиентский синтез речи (browser-tts).",
+                    _options.DefaultLanguage);
+            }
 
-                foreach (var candidate in candidates)
+            var candidates = new[]
+            {
+                Path.Combine(_environment.ContentRootPath, exe),
+                Path.Combine(_environment.ContentRootPath, exe + ".exe"),
+                Path.Combine(_environment.ContentRootPath, "piper", "piper.exe"),
+                Path.Combine(_environment.ContentRootPath, "piper", "piper"),
+                Path.Combine(_environment.ContentRootPath, "piper.exe")
+            };
+
+            foreach (var candidate in candidates)
+            {
+                if (File.Exists(candidate))
                 {
-                    if (File.Exists(candidate))
-                    {
-                        return candidate;
-                    }
+                    return candidate;
                 }
             }
 
-            return exe;
+            var pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrWhiteSpace(pathEnv))
+            {
+                foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var p1 = Path.Combine(dir, exe);
+                    if (File.Exists(p1)) return p1;
+                    var p2 = Path.Combine(dir, exe + ".exe");
+                    if (File.Exists(p2)) return p2;
+                }
+            }
+
+            throw new TtsUnavailableException(
+                "tts_binary_missing",
+                $"Исполняемый файл Piper TTS ('{exe}') не установлен на сервере. Используйте клиентский синтез речи (browser-tts).",
+                _options.DefaultLanguage);
         }
     }
 }

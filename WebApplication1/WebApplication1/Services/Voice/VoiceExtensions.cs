@@ -1,3 +1,5 @@
+using LinguaBot.Endpoints;
+using LinguaBot.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -138,9 +140,27 @@ namespace VoiceService
                 {
                     return Results.BadRequest(new { error = ex.Message });
                 }
+                catch (TtsUnavailableException ex)
+                {
+                    return Results.Json(new
+                    {
+                        error = "tts_unavailable",
+                        reason = ex.ReasonCode,
+                        message = ex.Message,
+                        fallback = "browser-tts",
+                        language = ex.Language ?? lang ?? "en"
+                    }, statusCode: StatusCodes.Status503ServiceUnavailable);
+                }
                 catch (FileNotFoundException ex)
                 {
-                    return Results.NotFound(new { error = ex.Message });
+                    return Results.Json(new
+                    {
+                        error = "tts_unavailable",
+                        reason = "tts_model_missing",
+                        message = ex.Message,
+                        fallback = "browser-tts",
+                        language = lang ?? "en"
+                    }, statusCode: StatusCodes.Status503ServiceUnavailable);
                 }
                 catch (Exception ex)
                 {
@@ -168,9 +188,27 @@ namespace VoiceService
                 {
                     return Results.BadRequest(new { error = ex.Message });
                 }
+                catch (TtsUnavailableException ex)
+                {
+                    return Results.Json(new
+                    {
+                        error = "tts_unavailable",
+                        reason = ex.ReasonCode,
+                        message = ex.Message,
+                        fallback = "browser-tts",
+                        language = ex.Language ?? request.Lang ?? "en"
+                    }, statusCode: StatusCodes.Status503ServiceUnavailable);
+                }
                 catch (FileNotFoundException ex)
                 {
-                    return Results.NotFound(new { error = ex.Message });
+                    return Results.Json(new
+                    {
+                        error = "tts_unavailable",
+                        reason = "tts_model_missing",
+                        message = ex.Message,
+                        fallback = "browser-tts",
+                        language = request.Lang ?? "en"
+                    }, statusCode: StatusCodes.Status503ServiceUnavailable);
                 }
                 catch (Exception ex)
                 {
@@ -183,10 +221,13 @@ namespace VoiceService
             var handleVoiceDialog = async (
                 IFormFile? audio,
                 HttpContext context,
+                LinguaDataStore store,
                 IVoiceOrchestrator orchestrator,
                 IWebHostEnvironment env,
                 CancellationToken ct) =>
             {
+                var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
+
                 var file = audio;
                 if (file == null && context.Request.HasFormContentType && context.Request.Form.Files.Count > 0)
                 {
@@ -206,8 +247,14 @@ namespace VoiceService
                 if (context.Request.HasFormContentType)
                 {
                     var form = context.Request.Form;
-                    if (form.TryGetValue("sessionId", out var sIdStr) && Guid.TryParse(sIdStr, out var sId))
+                    if (form.TryGetValue("sessionId", out var sIdStr) && !string.IsNullOrWhiteSpace(sIdStr))
                     {
+                        if (!Guid.TryParse(sIdStr, out var sId) ||
+                            !store.Sessions.TryGetValue(sId, out var session) ||
+                            session.UserId != user.Id)
+                        {
+                            return Results.NotFound(new { error = "Сессия диалога не найдена." });
+                        }
                         sessionId = sId;
                     }
                     if (form.TryGetValue("scenario", out var sc)) scenario = sc;
@@ -225,7 +272,9 @@ namespace VoiceService
                         scenario,
                         lang,
                         level,
-                        ct);
+                        ct,
+                        fallbackTranscript: null,
+                        currentUserId: user.Id);
 
                     if (!result.IsSuccess)
                     {
@@ -242,6 +291,7 @@ namespace VoiceService
                         aiText = result.AiText,
                         audioBase64 = result.AudioBase64,
                         audioMimeType = result.AudioMimeType,
+                        ttsFallback = result.AudioBase64 == null ? "browser-tts" : null,
                         detectedLanguage = result.DetectedLanguage,
                         pronunciationScore = result.PronunciationScore
                     });
@@ -257,12 +307,26 @@ namespace VoiceService
             app.MapPost("/api/voice/mode", handleVoiceDialog).DisableAntiforgery();
 
             // Режим живого голосового звонка через WebSocket (Real-time Call Mode)
-            var handleWebSocketCall = async (HttpContext context, VoiceCallHandler callHandler) =>
+            var handleWebSocketCall = async (HttpContext context, LinguaDataStore store, VoiceCallHandler callHandler) =>
             {
                 if (context.WebSockets.IsWebSocketRequest)
                 {
+                    var user = AuthEndpoints.GetOrCreateCurrentUser(context, store);
+                    var rawSessionId = context.Request.Query["sessionId"].FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(rawSessionId))
+                    {
+                        if (!Guid.TryParse(rawSessionId, out var qSid) ||
+                            !store.Sessions.TryGetValue(qSid, out var qSess) ||
+                            qSess.UserId != user.Id)
+                        {
+                            context.Response.StatusCode = StatusCodes.Status404NotFound;
+                            await context.Response.WriteAsJsonAsync(new { error = "Сессия диалога не найдена." });
+                            return;
+                        }
+                    }
+
                     using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
-                    await callHandler.HandleCallAsync(context, webSocket);
+                    await callHandler.HandleCallAsync(context, webSocket, user.Id);
                 }
                 else
                 {

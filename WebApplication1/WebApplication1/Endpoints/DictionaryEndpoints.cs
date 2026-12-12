@@ -51,101 +51,116 @@ public static class DictionaryEndpoints
         // 2. Добавление слова в личный словарь
         app.MapPost("/api/dictionary", (AddDictionaryWordRequest req, HttpContext ctx, LinguaDataStore store) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Word) || string.IsNullOrWhiteSpace(req.Translation))
+            if (req == null || string.IsNullOrWhiteSpace(req.Word) || string.IsNullOrWhiteSpace(req.Translation))
             {
                 return Results.BadRequest(new { error = "Укажите слово и перевод." });
             }
 
-            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             string wordClean = req.Word.Trim();
-            string lang = req.LanguageCode?.Trim().ToLowerInvariant() ?? user.Settings.LearningLanguage;
-
-            // Проверяем, нет ли уже такого слова
-            var existing = store.DictionaryWords.Values.FirstOrDefault(w =>
-                w.UserId == user.Id &&
-                w.Word.Equals(wordClean, StringComparison.OrdinalIgnoreCase) &&
-                w.LanguageCode == lang);
-
-            if (existing != null)
+            string translationClean = req.Translation.Trim();
+            if (wordClean.Length > 120 || translationClean.Length > 300)
             {
-                existing.Translation = req.Translation.Trim();
-                if (!string.IsNullOrWhiteSpace(req.ContextPhrase)) existing.ContextPhrase = req.ContextPhrase.Trim();
-                store.RecordUserActivity(user.Id, lang, "vocab", 2, isTaskCompleted: true);
-                store.CompleteDailyPlanStep(user.Id, "words", lang);
-                store.SaveToDisk();
-                return Results.Ok(new { message = "Слово обновлено в словаре.", word = existing });
+                return Results.BadRequest(new { error = "Слово или перевод слишком длинные." });
             }
 
-            var newWord = new DictionaryWord
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            string lang = string.IsNullOrWhiteSpace(req.LanguageCode)
+                ? user.Settings.LearningLanguage.Trim().ToLowerInvariant()
+                : req.LanguageCode.Trim().ToLowerInvariant();
+
+            lock (store.SyncRoot)
             {
-                UserId = user.Id,
-                Word = wordClean,
-                Translation = req.Translation.Trim(),
-                Transcription = req.Transcription?.Trim() ?? $"/{wordClean.ToLowerInvariant()}/",
-                ContextPhrase = req.ContextPhrase?.Trim() ?? $"Example with '{wordClean}' in context.",
-                LanguageCode = lang,
-                AddedAt = DateTime.UtcNow,
-                NextReviewAt = DateTime.UtcNow,
-                RepetitionIntervalDays = 1,
-                ConsecutiveCorrectAnswers = 0,
-                IsMastered = false
-            };
+                // Проверяем, нет ли уже такого слова
+                var existing = store.DictionaryWords.Values.FirstOrDefault(w =>
+                    w.UserId == user.Id &&
+                    w.Word.Equals(wordClean, StringComparison.OrdinalIgnoreCase) &&
+                    w.LanguageCode.Equals(lang, StringComparison.OrdinalIgnoreCase));
 
-            store.DictionaryWords[newWord.Id] = newWord;
-            user.DictionaryWords.Add(newWord);
+                if (existing != null)
+                {
+                    existing.Translation = translationClean;
+                    existing.AddedAt = DateTime.UtcNow;
+                    if (!string.IsNullOrWhiteSpace(req.ContextPhrase)) existing.ContextPhrase = req.ContextPhrase.Trim();
+                    store.RecordUserActivity(user.Id, lang, "vocab", 2, isTaskCompleted: true);
+                    store.CompleteDailyPlanStep(user.Id, "words", lang);
+                    store.SaveToDisk();
+                    return Results.Ok(new { message = "Слово обновлено в словаре.", word = existing });
+                }
 
-            store.RecordUserActivity(user.Id, lang, "vocab", 2, isTaskCompleted: true);
-            store.CompleteDailyPlanStep(user.Id, "words", lang);
-            store.CheckAndAwardAchievements(user.Id);
-            store.SaveToDisk();
+                var newWord = new DictionaryWord
+                {
+                    UserId = user.Id,
+                    Word = wordClean,
+                    Translation = translationClean,
+                    Transcription = req.Transcription?.Trim() ?? $"/{wordClean.ToLowerInvariant()}/",
+                    ContextPhrase = req.ContextPhrase?.Trim() ?? $"Example with '{wordClean}' in context.",
+                    LanguageCode = lang,
+                    AddedAt = DateTime.UtcNow,
+                    NextReviewAt = DateTime.UtcNow,
+                    RepetitionIntervalDays = 1,
+                    ConsecutiveCorrectAnswers = 0,
+                    IsMastered = false
+                };
 
-            return Results.Ok(new { message = "Слово сохранено в словарь.", word = newWord });
+                store.DictionaryWords[newWord.Id] = newWord;
+                user.DictionaryWords.Add(newWord);
+
+                store.RecordUserActivity(user.Id, lang, "vocab", 2, isTaskCompleted: true);
+                store.CompleteDailyPlanStep(user.Id, "words", lang);
+                store.CheckAndAwardAchievements(user.Id);
+                store.SaveToDisk();
+
+                return Results.Ok(new { message = "Слово сохранено в словарь.", word = newWord });
+            }
         });
 
         // 3. Отправка результата интервального повторения карточки (SRS)
-        app.MapPost("/api/dictionary/{id:guid}/review", (Guid id, WordReviewRequest req, HttpContext ctx, LinguaDataStore store) =>
+        app.MapPost("/api/dictionary/{id:guid}/review", (Guid id, WordReviewRequest? req, HttpContext ctx, LinguaDataStore store) =>
         {
-            if (!store.DictionaryWords.TryGetValue(id, out var word))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.DictionaryWords.TryGetValue(id, out var word) || word.UserId != user.Id)
             {
                 return Results.NotFound(new { error = "Слово не найдено в словаре." });
             }
 
-            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
-            string result = (req.Result ?? "remembered").ToLowerInvariant();
-            if (result == "remembered" || result == "know")
+            string result = (req?.Result ?? "remembered").Trim().ToLowerInvariant();
+            lock (store.SyncRoot)
             {
-                word.ConsecutiveCorrectAnswers++;
-
-                // Алгоритм SRS: 1 день -> 3 дня -> 7 дней -> 14 дней -> 30 дней
-                word.RepetitionIntervalDays = word.ConsecutiveCorrectAnswers switch
+                if (result == "remembered" || result == "know")
                 {
-                    1 => 3,
-                    2 => 7,
-                    3 => 14,
-                    _ => 30
-                };
+                    word.ConsecutiveCorrectAnswers++;
 
-                // Статус "Изучено" присваивается ТОЛЬКО при отложенном повторении без подсказки (3+ успешных повторения)
-                if (word.ConsecutiveCorrectAnswers >= 3)
+                    // Алгоритм SRS: 1 день -> 3 дня -> 7 дней -> 14 дней -> 30 дней
+                    word.RepetitionIntervalDays = word.ConsecutiveCorrectAnswers switch
+                    {
+                        1 => 3,
+                        2 => 7,
+                        3 => 14,
+                        _ => 30
+                    };
+
+                    // Статус "Изучено" присваивается ТОЛЬКО при отложенном повторении без подсказки (3+ успешных повторения)
+                    if (word.ConsecutiveCorrectAnswers >= 3)
+                    {
+                        word.IsMastered = true;
+                    }
+
+                    word.NextReviewAt = DateTime.UtcNow.AddDays(word.RepetitionIntervalDays);
+                    store.RecordUserActivity(user.Id, word.LanguageCode, "vocab", 2, isTaskCompleted: true);
+                    store.CompleteDailyPlanStep(user.Id, "repetition", word.LanguageCode);
+                }
+                else
                 {
-                    word.IsMastered = true;
+                    // При ошибке или затруднении сбрасываем счетчик повторений
+                    word.ConsecutiveCorrectAnswers = 0;
+                    word.RepetitionIntervalDays = 1;
+                    word.IsMastered = false;
+                    word.NextReviewAt = DateTime.UtcNow.AddHours(4);
+                    store.RecordUserActivity(user.Id, word.LanguageCode, "vocab", 1, isTaskCompleted: false);
                 }
 
-                word.NextReviewAt = DateTime.UtcNow.AddDays(word.RepetitionIntervalDays);
-                store.RecordUserActivity(user.Id, word.LanguageCode, "vocab", 2, isTaskCompleted: true);
-                store.CompleteDailyPlanStep(user.Id, "repetition", word.LanguageCode);
+                store.SaveToDisk();
             }
-            else
-            {
-                // При ошибке или затруднении сбрасываем счетчик повторений
-                word.ConsecutiveCorrectAnswers = 0;
-                word.RepetitionIntervalDays = 1;
-                word.IsMastered = false;
-                word.NextReviewAt = DateTime.UtcNow.AddHours(4);
-                store.RecordUserActivity(user.Id, word.LanguageCode, "vocab", 1, isTaskCompleted: false);
-            }
-
-            store.SaveToDisk();
 
             return Results.Ok(new
             {
@@ -161,28 +176,36 @@ public static class DictionaryEndpoints
         app.MapDelete("/api/dictionary/{id:guid}", (Guid id, HttpContext ctx, LinguaDataStore store) =>
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
-            if (!store.DictionaryWords.TryGetValue(id, out var word) || word.UserId != user.Id)
+            lock (store.SyncRoot)
             {
-                return Results.NotFound(new { error = "Слово не найдено в словаре." });
+                if (!store.DictionaryWords.TryGetValue(id, out var word) || word.UserId != user.Id)
+                {
+                    return Results.NotFound(new { error = "Слово не найдено в словаре." });
+                }
+
+                store.DictionaryWords.TryRemove(id, out _);
+                user.DictionaryWords.Remove(word);
+                store.SaveToDisk();
+
+                return Results.Ok(new { message = $"Слово «{word.Word}» удалено из словаря.", id });
             }
-
-            store.DictionaryWords.TryRemove(id, out _);
-            user.DictionaryWords.Remove(word);
-            store.SaveToDisk();
-
-            return Results.Ok(new { message = $"Слово «{word.Word}» удалено из словаря.", id });
         });
 
         // 5. Внешний переводчик и поиск по словарю (Gemini AI + Fallback)
         app.MapPost("/api/dictionary/translate", async (TranslateRequest req, HttpContext ctx, LinguaDataStore store, GeminiService gemini, CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Text))
+            if (req == null || string.IsNullOrWhiteSpace(req.Text))
             {
                 return Results.BadRequest(new { error = "Введите слово для перевода." });
             }
 
-            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             string text = req.Text.Trim();
+            if (text.Length > 200)
+            {
+                return Results.BadRequest(new { error = "Текст для перевода не должен превышать 200 символов." });
+            }
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             string from = req.FromLang ?? user.Settings.LearningLanguage ?? "en";
             string to = req.ToLang ?? "ru";
 

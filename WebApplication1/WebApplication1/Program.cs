@@ -1,6 +1,7 @@
 ﻿using LinguaBot.Data;
 using LinguaBot.Endpoints;
 using LinguaBot.Services;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using VoiceService;
 using WebApplication1.Services.Chat;
@@ -44,6 +45,8 @@ builder.Services.AddSingleton<ScenarioCatalog>();
 builder.Services.AddSingleton<IntelligentLanguageEngine>();
 builder.Services.AddSingleton<ExerciseEvaluationService>();
 builder.Services.AddSingleton<AdaptivePracticeService>();
+builder.Services.AddSingleton<NotificationService>();
+builder.Services.AddHostedService<NotificationSchedulerHostedService>();
 builder.Services.AddHttpClient<IAiProviderService, AiProviderService>();
 builder.Services.AddScoped<PlacementTestGeneratorService>();
 builder.Services.AddScoped<ExerciseGeneratorService>();
@@ -56,12 +59,55 @@ builder.Services.AddControllers();
 builder.Services.AddVoiceServices();
 builder.Services.AddChatServices(builder.Configuration);
 
-// 4. Настройка CORS для поддержки PWA и fetch credentials
+// 4. Защита сессионных cookie (DataProtection) и настройка CORS
+var storagePath = builder.Configuration["Storage:Path"];
+var keysRoot = !string.IsNullOrWhiteSpace(storagePath)
+    ? (Path.GetDirectoryName(Path.GetFullPath(storagePath)) ?? builder.Environment.ContentRootPath)
+    : Path.Combine(builder.Environment.ContentRootPath, "App_Data");
+var keysDir = Path.Combine(keysRoot, "DataProtection-Keys");
+Directory.CreateDirectory(keysDir);
+
+builder.Services.AddDataProtection()
+    .SetApplicationName("LinguaBot")
+    .PersistKeysToFileSystem(new DirectoryInfo(keysDir));
+
+var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+if (configuredOrigins == null || configuredOrigins.Length == 0)
+{
+    var rawOrigins = builder.Configuration["Cors:AllowedOrigins"];
+    if (!string.IsNullOrWhiteSpace(rawOrigins))
+    {
+        configuredOrigins = rawOrigins.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+}
+
+var allowedOrigins = (configuredOrigins is { Length: > 0 }
+        ? configuredOrigins
+        : new[] { "https://swinki.ru", "https://www.swinki.ru" })
+    .Select(o => o.Trim().TrimEnd('/'))
+    .Where(o => !string.IsNullOrWhiteSpace(o) && o != "*" && Uri.TryCreate(o, UriKind.Absolute, out _))
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
     {
-        policy.SetIsOriginAllowed(_ => true)
+        policy.SetIsOriginAllowed(origin =>
+              {
+                  if (string.IsNullOrWhiteSpace(origin)) return false;
+                  var normalized = origin.Trim().TrimEnd('/');
+                  if (allowedOrigins.Contains(normalized)) return true;
+
+                  if (builder.Environment.IsDevelopment() &&
+                      Uri.TryCreate(normalized, UriKind.Absolute, out var uri) &&
+                      (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
+                      uri.IsLoopback)
+                  {
+                      return true;
+                  }
+
+                  return false;
+              })
               .AllowAnyMethod()
               .AllowAnyHeader()
               .AllowCredentials();
@@ -77,18 +123,6 @@ try
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
     var dataStore = scope.ServiceProvider.GetRequiredService<LinguaDataStore>();
     db.Database.Migrate();
-    try
-    {
-        db.Database.ExecuteSqlRaw(@"
-            ALTER TABLE ""DialogueSessions"" ADD COLUMN IF NOT EXISTS ""UsedHintsCount"" integer NOT NULL DEFAULT 0;
-            ALTER TABLE ""DialogueSessions"" ADD COLUMN IF NOT EXISTS ""IndependentTurnsCount"" integer NOT NULL DEFAULT 0;
-            ALTER TABLE ""DialogueSessions"" ADD COLUMN IF NOT EXISTS ""Mode"" text NOT NULL DEFAULT 'Standard';
-            ALTER TABLE ""DialogueSessions"" ADD COLUMN IF NOT EXISTS ""ScenarioTitle"" text NOT NULL DEFAULT 'Диалог';
-            ALTER TABLE ""DialogueSessions"" ADD COLUMN IF NOT EXISTS ""LanguageCode"" text NOT NULL DEFAULT 'en';
-            ALTER TABLE ""DialogueSessions"" ADD COLUMN IF NOT EXISTS ""Level"" text NOT NULL DEFAULT 'A1-A2';
-        ");
-    }
-    catch {}
     dataStore.IsDatabaseAvailable = true;
     Console.WriteLine("[Database] PostgreSQL migrations applied successfully.");
 }
@@ -119,7 +153,9 @@ app.MapDialogueEndpoints();
 app.MapExerciseEndpoints();
 app.MapDictionaryEndpoints();
 app.MapDailyPlanAndStatsEndpoints();
+app.MapNotificationEndpoints();
 app.MapPlacementTestEndpoints();
+app.MapAiSettingsEndpoints();
 app.MapVoiceEndpoints();
 app.MapChatEndpoints();
 app.MapControllers();

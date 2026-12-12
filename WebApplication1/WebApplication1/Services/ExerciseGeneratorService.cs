@@ -3,6 +3,7 @@ using LinguaBot.Models;
 using LinguaBot.Models.Analysis;
 using LinguaBot.Models.Exercises;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace LinguaBot.Services;
 
@@ -11,15 +12,18 @@ public class ExerciseGeneratorService
     private readonly ApplicationDbContext _db;
     private readonly IntelligentLanguageEngine _engine;
     private readonly LinguaDataStore _store;
+    private readonly ILogger<ExerciseGeneratorService>? _logger;
 
     public ExerciseGeneratorService(
         ApplicationDbContext db,
         IntelligentLanguageEngine engine,
-        LinguaDataStore store)
+        LinguaDataStore store,
+        ILogger<ExerciseGeneratorService>? logger = null)
     {
         _db = db;
         _engine = engine;
         _store = store;
+        _logger = logger;
     }
 
     public async Task<List<ExerciseResponse>> GenerateAsync(
@@ -69,23 +73,71 @@ public class ExerciseGeneratorService
         }
 
         // Попытка сохранения в БД при доступности PostgreSQL
-        if (_store.IsDatabaseAvailable)
+        if (_store.IsDatabaseAvailable && generated.Count > 0)
         {
             try
             {
-                var dbSession = await _db.DialogueSessions.FirstOrDefaultAsync(s => s.Id == sessionId, cancellationToken);
-                if (dbSession != null)
+                var dbReady = await DbSyncHelper.EnsureSessionGraphAsync(_db, _store, sessionId, cancellationToken);
+                if (dbReady)
                 {
+                    var requiredErrorIds = generated
+                        .Where(e => e.DetectedErrorId.HasValue)
+                        .Select(e => e.DetectedErrorId!.Value)
+                        .Distinct()
+                        .ToList();
+
+                    var validErrorIds = await DbSyncHelper.EnsureDetectedErrorsAsync(
+                        _db, _store, sessionId, requiredErrorIds, cancellationToken);
+
+                    var genIds = generated.Select(e => e.Id).ToList();
+                    var existingDbIds = (await _db.Exercises
+                        .AsNoTracking()
+                        .Where(e => genIds.Contains(e.Id))
+                        .Select(e => e.Id)
+                        .ToListAsync(cancellationToken))
+                        .ToHashSet();
+
+                    bool addedAny = false;
                     foreach (var ex in generated)
                     {
-                        _db.Exercises.Add(ex);
+                        if (existingDbIds.Contains(ex.Id)) continue;
+
+                        _db.Exercises.Add(new Exercise
+                        {
+                            Id = ex.Id,
+                            SessionId = ex.SessionId,
+                            DetectedErrorId = (ex.DetectedErrorId.HasValue && validErrorIds.Contains(ex.DetectedErrorId.Value))
+                                ? ex.DetectedErrorId
+                                : null,
+                            Category = ex.Category ?? "Grammar",
+                            Level = ex.Level ?? "A1-A2",
+                            LanguageCode = ex.LanguageCode ?? "en",
+                            Type = ex.Type ?? "MultipleChoice",
+                            Question = ex.Question ?? "",
+                            Options = ex.Options ?? "[]",
+                            CorrectAnswer = ex.CorrectAnswer ?? "",
+                            Explanation = ex.Explanation ?? "",
+                            AudioText = ex.AudioText,
+                            Order = ex.Order,
+                            CreatedAt = DbSyncHelper.NormalizeUtc(ex.CreatedAt)
+                        });
+                        addedAny = true;
                     }
-                    await _db.SaveChangesAsync(cancellationToken);
+
+                    if (addedAny)
+                    {
+                        await _db.SaveChangesAsync(cancellationToken);
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                _store.IsDatabaseAvailable = false;
+                _logger?.LogWarning(ex, "ExerciseGeneratorService: DB sync failed for session {SessionId}", sessionId);
+                _db.ChangeTracker.Clear();
+                if (DbSyncHelper.IsTransientDbConnectionFailure(ex))
+                {
+                    _store.IsDatabaseAvailable = false;
+                }
             }
         }
 

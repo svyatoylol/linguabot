@@ -9,6 +9,7 @@ public class AiSettings
     public int TimeoutSeconds { get; set; } = 15;
     public double Temperature { get; set; } = 0.7;
     public bool FallbackToLocalEngine { get; set; } = true;
+    public bool HasRuntimeOverride { get; set; } = false;
 
     // Per-provider persistence so switching providers does not lose previously entered keys or settings
     public Dictionary<string, string> ProviderKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);

@@ -34,7 +34,8 @@ namespace VoiceService
             string? language = null,
             string? level = null,
             CancellationToken cancellationToken = default,
-            string? fallbackTranscript = null);
+            string? fallbackTranscript = null,
+            Guid? currentUserId = null);
 
         Task<VoiceOrchestrationResult> ProcessTextTurnAsync(
             string userText,
@@ -43,7 +44,8 @@ namespace VoiceService
             string? language = null,
             string? level = null,
             double? pronunciationScore = null,
-            CancellationToken cancellationToken = default);
+            CancellationToken cancellationToken = default,
+            Guid? currentUserId = null);
     }
 
     /// <summary>
@@ -78,7 +80,8 @@ namespace VoiceService
             string? language = null,
             string? level = null,
             CancellationToken cancellationToken = default,
-            string? fallbackTranscript = null)
+            string? fallbackTranscript = null,
+            Guid? currentUserId = null)
         {
             ArgumentNullException.ThrowIfNull(audioStream);
 
@@ -156,7 +159,8 @@ namespace VoiceService
                 detectedLang,
                 level,
                 pronunciationScore,
-                cancellationToken);
+                cancellationToken,
+                currentUserId);
         }
 
         public async Task<VoiceOrchestrationResult> ProcessTextTurnAsync(
@@ -166,7 +170,8 @@ namespace VoiceService
             string? language = null,
             string? level = null,
             double? pronunciationScore = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Guid? currentUserId = null)
         {
             if (string.IsNullOrWhiteSpace(userText))
             {
@@ -193,7 +198,7 @@ namespace VoiceService
             ChatExecutionResult chatResult;
             try
             {
-                chatResult = await _chatService.ProcessMessageAsync(chatRequest, cancellationToken);
+                chatResult = await _chatService.ProcessMessageAsync(chatRequest, currentUserId, cancellationToken);
             }
             catch (Exception ex)
             {

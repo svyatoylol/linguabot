@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json.Serialization;
 
 namespace LinguaBot.Models;
@@ -182,6 +183,8 @@ public class Exercise
     public string Explanation { get; set; } = "";
     public string? AudioText { get; set; } // for listening tasks
     public int Order { get; set; }
+    [NotMapped]
+    public bool IsAiGenerated { get; set; } = false;
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -334,6 +337,7 @@ public class PersonalRecommendation
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid UserId { get; set; }
+    public string LanguageCode { get; set; } = "en";
 
     public string Topic { get; set; } = "";
     public string Description { get; set; } = "";
@@ -344,4 +348,36 @@ public class PersonalRecommendation
 
     [JsonIgnore]
     public User User { get; set; } = null!;
+}
+
+// Подписка на Web Push уведомления
+public class PushSubscriptionEntity
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public string Endpoint { get; set; } = "";
+    public string P256dh { get; set; } = "";
+    public string Auth { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [JsonIgnore]
+    public User? User { get; set; }
+}
+
+// Уведомление пользователя (ежедневное напоминание, прогресс, достижения, SRS)
+public class UserNotification
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public string Type { get; set; } = "daily_reminder"; // daily_reminder | progress_achievement | progress_streak | srs_due | test
+    public string Title { get; set; } = "";
+    public string Body { get; set; } = "";
+    public string Url { get; set; } = "/#today";
+    public string? DedupeKey { get; set; }
+    public bool IsAcknowledged { get; set; } = false;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? AcknowledgedAt { get; set; }
+
+    [JsonIgnore]
+    public User? User { get; set; }
 }

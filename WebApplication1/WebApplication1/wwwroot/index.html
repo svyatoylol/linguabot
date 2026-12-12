@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20">
+  <link rel="stylesheet" href="/styles.css?v=32">
   <script>
     (function() {
       try {
@@ -96,7 +96,7 @@
                   <span class="section-kicker">ПЛАН ДНЯ (5–20 МИНУТ)</span>
                   <h3>Шаги сегодняшнего прогресса</h3>
                 </div>
-                <div class="daily-header-actions" style="display:flex;align-items:center;gap:8px;">
+                <div class="daily-header-actions">
                   <button class="button button-quiet button-small" id="btn-regenerate-daily-plan" type="button" title="Составить персональный план с Gemini AI">✨ План от Gemini</button>
                   <div class="daily-goal-pill" id="daily-goal-pill">0 / 20 мин</div>
                 </div>
@@ -331,8 +331,9 @@
             <p class="muted">Упражнения трех типов (грамматика, лексика, аудирование), сформированные по вашим личным ошибкам в диалогах.</p>
           </div>
           <div class="practice-heading-actions">
-            <span class="offline-badge" id="offline-storage-status"><span>●</span> Загружено офлайн (15)</span>
-            <button class="button button-quiet button-small" id="btn-refresh-practice" type="button">✨ Новые от ИИ</button>
+            <span class="offline-badge" id="offline-storage-status"><span>●</span> Загружено офлайн (0)</span>
+            <button class="button button-quiet button-small" id="btn-refresh-practice" type="button">↻ Новые задания</button>
+            <button class="button button-quiet button-small" id="btn-practice-view-mode" type="button">🃏 По одному</button>
           </div>
         </div>
 
@@ -341,7 +342,22 @@
           <button class="practice-tab" data-category="Grammar" type="button">Грамматика</button>
           <button class="practice-tab" data-category="Vocabulary" type="button">Лексика</button>
           <button class="practice-tab" data-category="Listening" type="button">Аудирование</button>
-          <button class="practice-tab" data-category="offline" type="button">Загруженные задания (Офлайн)</button>
+          <button class="practice-tab" data-category="offline" type="button">История и офлайн</button>
+        </div>
+
+        <div class="practice-status-filters" id="practice-status-filters" role="group" aria-label="Фильтр по статусу">
+          <button class="practice-status-btn active" data-status="all" type="button">Все</button>
+          <button class="practice-status-btn" data-status="todo" type="button">Несделанные</button>
+          <button class="practice-status-btn" data-status="done" type="button">Сделанные</button>
+        </div>
+
+        <div class="practice-pager" id="practice-pager" hidden>
+          <button class="button button-quiet button-small" id="practice-prev" type="button">← Назад</button>
+          <div class="practice-pager-center">
+            <span class="practice-pager-info" id="practice-pager-info">Задание 1 из 1</span>
+            <div class="practice-pager-track"><div class="practice-pager-fill" id="practice-pager-fill"></div></div>
+          </div>
+          <button class="button button-primary button-small" id="practice-next" type="button">Дальше →</button>
         </div>
 
         <div class="exercises-container" id="exercises-container">
@@ -398,7 +414,7 @@
         <div class="dict-table-wrap panel">
           <div class="dict-toolbar">
             <input type="search" id="dict-search" placeholder="Поиск по словарю..." aria-label="Поиск слов">
-            <select id="dict-lang-filter" class="form-select" aria-label="Фильтр по языку" style="max-width:160px;padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:0.875rem;">
+            <select id="dict-lang-filter" class="form-select dict-lang-select" aria-label="Фильтр по языку">
               <option value="en">🇬🇧 English</option>
               <option value="pl">🇵🇱 Polski</option>
               <option value="es">🇪🇸 Español</option>
@@ -499,11 +515,11 @@
         </div>
 
         <!-- Dialogue History & Past Feedback -->
-        <div class="history-section panel" style="margin-top:20px">
-          <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:12px">
+        <div class="history-section panel">
+          <div class="history-header">
             <div>
               <span class="section-kicker">ИСТОРИЯ ОБУЧЕНИЯ</span>
-              <h3 style="margin:4px 0 0;font-size:16px">Завершённые диалоги и разборы</h3>
+              <h3>Завершённые диалоги и разборы</h3>
             </div>
             <span class="muted small" id="history-count">Всего диалогов: 0</span>
           </div>
@@ -596,10 +612,33 @@
 
               <!-- Push Reminders Opt-in -->
               <div class="reminder-setting">
-                <div class="reminder-symbol">♧</div>
+                <div class="reminder-symbol">🔔</div>
                 <div class="reminder-copy">
                   <b>Ежедневные напоминания о практике</b>
                   <small>Включаются только по вашему согласию (opt-in) с учетом часового пояса.</small>
+                  <div class="reminder-schedule-controls" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px;">
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.85rem;">
+                      <span>Время:</span>
+                      <input type="time" id="reminders-time" name="remindersTime" value="19:00" style="padding:4px 8px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--ink);">
+                    </label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.85rem;">
+                      <span>Часовой пояс:</span>
+                      <select id="reminders-timezone" name="timeZone" style="padding:4px 8px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--ink);">
+                        <option value="UTC-5">UTC-5</option>
+                        <option value="UTC+0">UTC+0</option>
+                        <option value="UTC+1">UTC+1</option>
+                        <option value="UTC+2">UTC+2</option>
+                        <option value="UTC+3" selected>UTC+3 (Москва)</option>
+                        <option value="UTC+4">UTC+4</option>
+                        <option value="UTC+5">UTC+5 (Екатеринбург)</option>
+                        <option value="UTC+6">UTC+6</option>
+                        <option value="UTC+7">UTC+7 (Новосибирск)</option>
+                        <option value="UTC+8">UTC+8</option>
+                        <option value="UTC+9">UTC+9</option>
+                      </select>
+                    </label>
+                    <button type="button" class="button button-quiet button-small" id="btn-test-notification">🔔 Проверить уведомление</button>
+                  </div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="reminders-enabled" name="remindersEnabled">
@@ -726,11 +765,11 @@
       <button class="modal-close" type="button" data-close-modal aria-label="Закрыть">×</button>
       <span class="section-kicker">ЛИЧНЫЙ СЛОВАРЬ</span>
       <h2 id="add-word-modal-title">Добавить слово</h2>
-      <form id="add-word-form" style="display:flex;flex-direction:column;gap:12px;margin-top:16px;">
+      <form id="add-word-form" class="add-word-form">
         <label class="form-field">
           <span>Слово или выражение *</span>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="manual-word-input" name="Word" required placeholder="Например: spotkanie или appointment" autocomplete="off" style="flex:1;">
+          <div class="add-word-input-row">
+            <input type="text" id="manual-word-input" name="Word" required placeholder="Например: spotkanie или appointment" autocomplete="off">
             <button type="button" id="btn-dict-autotranslate" class="button button-quiet button-small" title="Автоматический перевод через Gemini AI">✨ Перевести</button>
           </div>
         </label>
@@ -738,7 +777,7 @@
           <span>Перевод *</span>
           <input type="text" id="manual-trans-input" name="Translation" required placeholder="Например: встреча" autocomplete="off">
         </label>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <div class="add-word-meta-grid">
           <label class="form-field">
             <span>Язык слова</span>
             <select id="manual-lang-select" name="LanguageCode">
@@ -870,7 +909,7 @@
         <!-- Explanation -->
       </div>
 
-      <div class="placement-modal-actions" style="margin-top: 18px; display: flex; justify-content: space-between; align-items: center;">
+      <div class="placement-modal-actions">
         <span class="muted small" id="placement-score-live">Баллы: 0</span>
         <button class="button button-primary" id="btn-placement-next" type="button" disabled>Следующий вопрос <span>→</span></button>
       </div>
@@ -889,6 +928,6 @@
 
 
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <script src="/app.js?v=20" defer></script>
+  <script src="/app.js?v=32" defer></script>
 </body>
 </html>

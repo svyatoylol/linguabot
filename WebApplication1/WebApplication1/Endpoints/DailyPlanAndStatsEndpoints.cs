@@ -30,11 +30,7 @@ public static class DailyPlanAndStatsEndpoints
                     .Select(s => s.Scenario)
                     .ToList();
 
-                var recentErrors = store.Errors.Values
-                    .Where(e => e.CreatedAt >= DateTime.UtcNow.AddDays(-7))
-                    .Take(3)
-                    .Select(e => e.Explanation)
-                    .ToList();
+                var recentErrors = GetRecentUserErrorExplanations(store, user.Id);
 
                 var prevLang = user.Settings.LearningLanguage;
                 user.Settings.LearningLanguage = targetLang;
@@ -124,11 +120,7 @@ public static class DailyPlanAndStatsEndpoints
                 .Select(s => s.Scenario)
                 .ToList();
 
-            var recentErrors = store.Errors.Values
-                .Where(e => e.CreatedAt >= DateTime.UtcNow.AddDays(-7))
-                .Take(3)
-                .Select(e => e.Explanation)
-                .ToList();
+            var recentErrors = GetRecentUserErrorExplanations(store, user.Id);
 
             var prevLang = user.Settings.LearningLanguage;
             user.Settings.LearningLanguage = targetLang;
@@ -178,12 +170,12 @@ public static class DailyPlanAndStatsEndpoints
         // 3. Отметка выполнения шага чек-листа дня
         app.MapPost("/api/daily-plan/{id:guid}/toggle", (Guid id, HttpContext ctx, LinguaDataStore store) =>
         {
-            if (!store.DailyPlanItems.TryGetValue(id, out var item))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.DailyPlanItems.TryGetValue(id, out var item) || item.UserId != user.Id)
             {
                 return Results.NotFound(new { error = "Пункт плана не найден." });
             }
 
-            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             item.IsCompleted = !item.IsCompleted;
             item.CompletedAt = item.IsCompleted ? DateTime.UtcNow : null;
 
@@ -217,35 +209,78 @@ public static class DailyPlanAndStatsEndpoints
         });
 
         // 4. Персональные рекомендации: блок «Рекомендуем повторить»
-        app.MapGet("/api/recommendations", (HttpContext ctx, LinguaDataStore store) =>
+        app.MapGet("/api/recommendations", (string? language, HttpContext ctx, LinguaDataStore store) =>
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            string targetLang = !string.IsNullOrWhiteSpace(language)
+                ? language.Trim().ToLowerInvariant()
+                : (user.Settings.LearningLanguage ?? "en").Trim().ToLowerInvariant();
+
+            store.EnsureRecommendationsForLanguage(user.Id, targetLang);
+
             var recs = store.Recommendations.Values
-                .Where(r => r.UserId == user.Id && r.IsActive)
+                .Where(r => r.UserId == user.Id &&
+                            r.IsActive &&
+                            (string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode)
+                                .Equals(targetLang, StringComparison.OrdinalIgnoreCase))
                 .Select(r => new
                 {
                     r.Id,
                     r.Topic,
                     r.Description,
                     r.RecommendedAction,
-                    r.TargetId
+                    r.TargetId,
+                    languageCode = string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode
                 }).ToList();
 
-            return Results.Ok(new { recommendations = recs });
+            return Results.Ok(new { language = targetLang, recommendations = recs });
         });
 
         // 5. Замена рекомендованного задания вручную
-        app.MapPost("/api/recommendations/{id:guid}/replace", (Guid id, ReplaceRecommendationRequest req, LinguaDataStore store) =>
+        app.MapPost("/api/recommendations/{id:guid}/replace", (Guid id, ReplaceRecommendationRequest? req, HttpContext ctx, LinguaDataStore store) =>
         {
-            if (!store.Recommendations.TryGetValue(id, out var rec))
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            if (!store.Recommendations.TryGetValue(id, out var rec) || rec.UserId != user.Id)
             {
                 return Results.NotFound(new { error = "Рекомендация не найдена." });
             }
 
-            rec.Topic = req.NewTopic ?? "Past Simple vs Present Perfect";
-            rec.Description = req.NewDescription ?? "Повторение правил выбора времени в спонтанном диалоге.";
-            rec.TargetId = req.NewTargetId ?? "grammar_past_perfect";
-            store.SaveToDisk();
+            string recLang = !string.IsNullOrWhiteSpace(rec.LanguageCode)
+                ? rec.LanguageCode.Trim().ToLowerInvariant()
+                : (user.Settings.LearningLanguage ?? "en").Trim().ToLowerInvariant();
+
+            var (defaultTopic, defaultDesc, defaultTarget) = recLang switch
+            {
+                "es" => (
+                    "Pretérito Indefinido vs Imperfecto",
+                    "Повторение правил выбора прошедших времён в рассказах и диалогах (Español).",
+                    "grammar_es_past"
+                ),
+                "pl" => (
+                    "Глаголы движения и падежи (Polski)",
+                    "Тренировка предлогов и окончаний в повседневных сценариях на польском языке.",
+                    "grammar_pl_cases"
+                ),
+                "ru" => (
+                    "Сложноподчинённые предложения (Русский)",
+                    "Отработка связок и точного согласования в развёрнутой речи.",
+                    "grammar_ru_syntax"
+                ),
+                _ => (
+                    "Past Simple vs Present Perfect",
+                    "Повторение правил выбора времени в спонтанном диалоге.",
+                    "grammar_past_perfect"
+                )
+            };
+
+            lock (store.SyncRoot)
+            {
+                rec.LanguageCode = recLang;
+                rec.Topic = !string.IsNullOrWhiteSpace(req?.NewTopic) ? req.NewTopic.Trim() : defaultTopic;
+                rec.Description = !string.IsNullOrWhiteSpace(req?.NewDescription) ? req.NewDescription.Trim() : defaultDesc;
+                rec.TargetId = !string.IsNullOrWhiteSpace(req?.NewTargetId) ? req.NewTargetId.Trim() : defaultTarget;
+                store.SaveToDisk();
+            }
 
             return Results.Ok(new { message = "Рекомендация обновлена.", recommendation = rec });
         });
@@ -347,6 +382,17 @@ public static class DailyPlanAndStatsEndpoints
                         if (item.AttemptId == Guid.Empty || item.ExerciseId == Guid.Empty) continue;
                         if (store.Attempts.ContainsKey(item.AttemptId)) continue; // Идемпотентность!
                         if (!store.Exercises.TryGetValue(item.ExerciseId, out var exercise)) continue; // Пропуск несуществующих упражнений
+                        if (exercise.SessionId.HasValue && exercise.SessionId.Value != Guid.Empty)
+                        {
+                            if (store.Sessions.TryGetValue(exercise.SessionId.Value, out var ownerSession))
+                            {
+                                if (ownerSession.UserId != user.Id) continue;
+                            }
+                            else if (exercise.SessionId.Value != user.Id)
+                            {
+                                continue;
+                            }
+                        }
 
                         bool alreadyMastered = store.Attempts.Values.Any(a =>
                             a.UserId == user.Id &&
@@ -391,12 +437,27 @@ public static class DailyPlanAndStatsEndpoints
                 {
                     foreach (var rev in req.WordReviews)
                     {
-                        if (store.DictionaryWords.TryGetValue(rev.WordId, out var word))
+                        if (store.DictionaryWords.TryGetValue(rev.WordId, out var word) && word.UserId == user.Id)
                         {
                             if (rev.IsCorrect && !rev.UsedHint)
                             {
                                 word.ConsecutiveCorrectAnswers++;
+                                word.RepetitionIntervalDays = word.ConsecutiveCorrectAnswers switch
+                                {
+                                    1 => 3,
+                                    2 => 7,
+                                    3 => 14,
+                                    _ => 30
+                                };
                                 if (word.ConsecutiveCorrectAnswers >= 3) word.IsMastered = true;
+                                word.NextReviewAt = DateTime.UtcNow.AddDays(word.RepetitionIntervalDays);
+                            }
+                            else if (!rev.IsCorrect)
+                            {
+                                word.ConsecutiveCorrectAnswers = 0;
+                                word.RepetitionIntervalDays = 1;
+                                word.IsMastered = false;
+                                word.NextReviewAt = DateTime.UtcNow.AddHours(4);
                             }
                             syncedWords++;
                         }
@@ -414,6 +475,29 @@ public static class DailyPlanAndStatsEndpoints
                 syncedWords
             });
         });
+    }
+
+    private static List<string> GetRecentUserErrorExplanations(LinguaDataStore store, Guid userId)
+    {
+        var cutoff = DateTime.UtcNow.AddDays(-7);
+        var userSessionIds = store.Sessions.Values
+            .Where(s => s.UserId == userId)
+            .Select(s => s.Id)
+            .ToHashSet();
+        var userPlacementIds = store.PlacementTests.Values
+            .Where(pt => pt.UserId == userId)
+            .Select(pt => pt.Id)
+            .ToHashSet();
+
+        return store.Errors.Values
+            .Where(e => e.CreatedAt >= cutoff &&
+                        (e.SessionId == userId ||
+                         userSessionIds.Contains(e.SessionId) ||
+                         userPlacementIds.Contains(e.SessionId)))
+            .OrderByDescending(e => e.CreatedAt)
+            .Take(3)
+            .Select(e => e.Explanation)
+            .ToList();
     }
 }
 

@@ -102,6 +102,40 @@ public static class ExerciseEndpoints
                 ct);
             return Results.Ok(result);
         });
+
+        // Личная история заданий пользователя (сохранённые ИИ-задания и история попыток)
+        app.MapGet("/api/exercises/history", (
+            string? category,
+            string? level,
+            string? language,
+            HttpContext ctx,
+            LinguaDataStore store,
+            AdaptivePracticeService adaptivePractice) =>
+        {
+            var validation = adaptivePractice.ValidateQuery(
+                string.IsNullOrWhiteSpace(category) ? "all" : category,
+                string.IsNullOrWhiteSpace(level) ? "all" : level,
+                language);
+            if (!validation.IsValid || validation.Query == null)
+            {
+                return Results.BadRequest(new
+                {
+                    error = validation.ErrorCode ?? "invalid_query",
+                    message = validation.ErrorMessage ?? "Некорректные параметры фильтра."
+                });
+            }
+
+            var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
+            var history = adaptivePractice.GetUserExerciseHistory(user.Id, validation.Query);
+            return Results.Ok(new
+            {
+                language = validation.Query.Language,
+                total = history.Count,
+                aiCount = history.Count(e => e.IsAiGenerated),
+                masteredCount = history.Count(e => e.IsMastered),
+                exercises = history
+            });
+        });
     }
 }
 

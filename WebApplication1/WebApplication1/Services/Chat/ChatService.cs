@@ -3,6 +3,7 @@ using LinguaBot.Data;
 using LinguaBot.Models;
 using LinguaBot.Services;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -46,6 +47,7 @@ namespace WebApplication1.Services.Chat
 
         public async Task<ChatExecutionResult> ProcessMessageAsync(
             ChatRequest request,
+            Guid? currentUserId = null,
             CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(request.Message))
@@ -58,10 +60,15 @@ namespace WebApplication1.Services.Chat
                 return new ChatExecutionResult(false, null, 400, "Сообщение слишком длинное.");
             }
 
-            // 1. Проверка сессии при передаче SessionId (из локального хранилища или DB)
+            // 1. Проверка сессии при передаче SessionId (из локального хранилища или DB) и проверка владельца
             DialogueSession? session = null;
             if (request.SessionId.HasValue)
             {
+                if (!currentUserId.HasValue || currentUserId.Value == Guid.Empty)
+                {
+                    return new ChatExecutionResult(false, null, 401, "Требуется авторизация для доступа к сессии.");
+                }
+
                 if (_store != null && _store.Sessions.TryGetValue(request.SessionId.Value, out var sSession))
                 {
                     session = sSession;
@@ -70,12 +77,24 @@ namespace WebApplication1.Services.Chat
                 {
                     try
                     {
-                        session = await _db.DialogueSessions.FindAsync(new object[] { request.SessionId.Value }, cancellationToken);
+                        session = await _db.DialogueSessions
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(s => s.Id == request.SessionId.Value, cancellationToken);
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        if (_store != null) _store.IsDatabaseAvailable = false;
+                        _logger.LogWarning(ex, "ChatService: DB session lookup failed for {SessionId}", request.SessionId.Value);
+                        _db.ChangeTracker.Clear();
+                        if (_store != null && DbSyncHelper.IsTransientDbConnectionFailure(ex))
+                        {
+                            _store.IsDatabaseAvailable = false;
+                        }
                     }
+                }
+
+                if (session == null || session.UserId != currentUserId.Value)
+                {
+                    return new ChatExecutionResult(false, null, 404, "Сессия диалога не найдена.");
                 }
             }
 
@@ -129,21 +148,24 @@ namespace WebApplication1.Services.Chat
                 // 5. Сохранение сообщений в хранилище и PostgreSQL при наличии активной сессии
                 if (request.SessionId.HasValue)
                 {
+                    var userMsg = new DialogueMessage
+                    {
+                        SessionId = request.SessionId.Value,
+                        Role = "user",
+                        Content = request.Message,
+                        IsVoice = request.IsVoice,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    var botMsg = new DialogueMessage
+                    {
+                        SessionId = request.SessionId.Value,
+                        Role = "assistant",
+                        Content = aiText,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
                     if (_store != null)
                     {
-                        var userMsg = new DialogueMessage
-                        {
-                            SessionId = request.SessionId.Value,
-                            Role = "user",
-                            Content = request.Message,
-                            IsVoice = request.IsVoice
-                        };
-                        var botMsg = new DialogueMessage
-                        {
-                            SessionId = request.SessionId.Value,
-                            Role = "assistant",
-                            Content = aiText
-                        };
                         _store.Messages[userMsg.Id] = userMsg;
                         _store.Messages[botMsg.Id] = botMsg;
                         if (_store.Sessions.TryGetValue(request.SessionId.Value, out var s))
@@ -161,26 +183,56 @@ namespace WebApplication1.Services.Chat
                     {
                         try
                         {
-                            _db.DialogueMessages.Add(new DialogueMessage
+                            var dbReady = await DbSyncHelper.EnsureSessionGraphAsync(_db, _store, request.SessionId.Value, cancellationToken);
+                            if (dbReady)
                             {
-                                SessionId = request.SessionId.Value,
-                                Role = "user",
-                                Content = request.Message,
-                                IsVoice = request.IsVoice
-                            });
+                                var existingMsgIds = await _db.DialogueMessages
+                                    .AsNoTracking()
+                                    .Where(m => m.Id == userMsg.Id || m.Id == botMsg.Id)
+                                    .Select(m => m.Id)
+                                    .ToListAsync(cancellationToken);
 
-                            _db.DialogueMessages.Add(new DialogueMessage
-                            {
-                                SessionId = request.SessionId.Value,
-                                Role = "assistant",
-                                Content = aiText
-                            });
+                                if (!existingMsgIds.Contains(userMsg.Id))
+                                {
+                                    _db.DialogueMessages.Add(new DialogueMessage
+                                    {
+                                        Id = userMsg.Id,
+                                        SessionId = userMsg.SessionId,
+                                        Role = userMsg.Role,
+                                        Content = userMsg.Content,
+                                        UsedHint = userMsg.UsedHint,
+                                        IsVoice = userMsg.IsVoice,
+                                        AudioUrl = userMsg.AudioUrl,
+                                        CreatedAt = DbSyncHelper.NormalizeUtc(userMsg.CreatedAt)
+                                    });
+                                }
 
-                            await _db.SaveChangesAsync(cancellationToken);
+                                if (!existingMsgIds.Contains(botMsg.Id))
+                                {
+                                    _db.DialogueMessages.Add(new DialogueMessage
+                                    {
+                                        Id = botMsg.Id,
+                                        SessionId = botMsg.SessionId,
+                                        Role = botMsg.Role,
+                                        Content = botMsg.Content,
+                                        UsedHint = botMsg.UsedHint,
+                                        IsVoice = botMsg.IsVoice,
+                                        AudioUrl = botMsg.AudioUrl,
+                                        CreatedAt = DbSyncHelper.NormalizeUtc(botMsg.CreatedAt)
+                                    });
+                                }
+
+                                await _db.SaveChangesAsync(cancellationToken);
+                            }
                         }
-                        catch
+                        catch (Exception ex)
                         {
-                            if (_store != null) _store.IsDatabaseAvailable = false;
+                            _logger.LogWarning(ex, "ChatService: DB sync failed for session {SessionId}", request.SessionId.Value);
+                            _db.ChangeTracker.Clear();
+                            if (_store != null && DbSyncHelper.IsTransientDbConnectionFailure(ex))
+                            {
+                                _store.IsDatabaseAvailable = false;
+                            }
                         }
                     }
                 }

@@ -13,4 +13,10 @@ public class ExerciseResponse
     public string Explanation { get; set; } = "";
     public string? AudioText { get; set; }
     public int Order { get; set; }
+    public bool IsAiGenerated { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public int AttemptsCount { get; set; }
+    public bool IsMastered { get; set; }
+    public string? LastUserAnswer { get; set; }
+    public DateTime? LastAttemptedAt { get; set; }
 }

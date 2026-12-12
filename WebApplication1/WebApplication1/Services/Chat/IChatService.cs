@@ -16,6 +16,7 @@ namespace WebApplication1.Services.Chat
     {
         Task<ChatExecutionResult> ProcessMessageAsync(
             ChatRequest request,
+            Guid? currentUserId = null,
             CancellationToken cancellationToken = default);
     }
 }

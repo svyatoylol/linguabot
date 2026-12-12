@@ -54,12 +54,17 @@ services:
       - Gemini__Model=gemini-3.5-flash-lite
       - Grok__ApiKey=${GROK_API_KEY}
       - Grok__ModelSTT=whisper-large-v3
+      - OAuth__Yandex__ClientId=${YANDEX_CLIENT_ID}
+      - OAuth__Yandex__ClientSecret=${YANDEX_CLIENT_SECRET}
+      - OAuth__Yandex__RedirectUri=${YANDEX_REDIRECT_URI:-https://swinki.ru/api/auth/oauth/yandex/callback}
+      - OAuth__Vk__ClientId=${VK_CLIENT_ID}
+      - OAuth__Vk__RedirectUri=${VK_REDIRECT_URI:-https://swinki.ru/api/auth/oauth/vk/callback}
       - HTTP_PROXY=http://xray:10809
       - HTTPS_PROXY=http://xray:10809
       - http_proxy=http://xray:10809
       - https_proxy=http://xray:10809
-      - NO_PROXY=localhost,127.0.0.1,db,linguabot_postgres,caddy
-      - no_proxy=localhost,127.0.0.1,db,linguabot_postgres,caddy
+      - NO_PROXY=localhost,127.0.0.1,db,linguabot_postgres,caddy,oauth.yandex.ru,login.yandex.ru,id.vk.com
+      - no_proxy=localhost,127.0.0.1,db,linguabot_postgres,caddy,oauth.yandex.ru,login.yandex.ru,id.vk.com
     volumes:
       - linguabot_data:/app/App_Data
       - ./WebApplication1/WebApplication1/piper_models:/app/piper_models

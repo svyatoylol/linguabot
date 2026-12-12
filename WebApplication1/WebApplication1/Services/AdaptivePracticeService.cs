@@ -23,6 +23,7 @@ public sealed record PracticeQueryValidationResult(
 public class AdaptivePracticeService
 {
     private const int DefaultPracticeLimit = 12;
+    private const int MaxHistoryLimit = 100;
 
     private static readonly HashSet<string> AllowedLanguages = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -106,7 +107,7 @@ public class AdaptivePracticeService
         EnsureCatalogSeeded(query.Language);
         EnsureUserErrorRemediationExercises(userId, query.Language, query.Level);
 
-        if (!query.IsOfflineRequest && aiProvider != null)
+        if ((!query.IsOfflineRequest || forceRefresh) && aiProvider != null)
         {
             _store.Users.TryGetValue(userId, out var user);
             if (aiProvider.HasLiveAiConfigured(user))
@@ -116,6 +117,36 @@ public class AdaptivePracticeService
         }
 
         return GetPracticeExercises(userId, query);
+    }
+
+    public List<ExerciseResponse> GetUserExerciseHistory(Guid userId, PracticeQuery query)
+    {
+        var userSessionIds = _store.Sessions.Values
+            .Where(s => s.UserId == userId)
+            .Select(s => s.Id)
+            .ToHashSet();
+
+        var userErrorIds = GetUserErrorIds(userId, query.Language, userSessionIds);
+        var attemptStats = BuildAttemptStats(userId);
+
+        var historyCandidates = _store.Exercises.Values
+            .Where(e => IsEligibleForUser(e, userId, query.Language, userSessionIds, userErrorIds))
+            .Where(e => IsAiPracticeExercise(e, userId) || attemptStats.ContainsKey(e.Id))
+            .Where(e => query.Category == "all" ||
+                        e.Category.Equals(query.Category, StringComparison.OrdinalIgnoreCase))
+            .Where(e => query.Level == "all" ||
+                        string.Equals(
+                            IntelligentLanguageEngine.NormalizeCefrLevel(e.Level),
+                            query.Level,
+                            StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(e => IsAiPracticeExercise(e, userId))
+            .ThenByDescending(e => GetHistorySortTimestamp(e, attemptStats))
+            .GroupBy(e => MakeDedupeKey(e.Category, e.Question, e.AudioText), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .Take(MaxHistoryLimit)
+            .ToList();
+
+        return MapToResponses(historyCandidates, userId, attemptStats);
     }
 
     public List<ExerciseResponse> GetPracticeExercises(Guid userId, PracticeQuery query)
@@ -152,24 +183,19 @@ public class AdaptivePracticeService
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         // Собираем историю попыток конкретного пользователя
-        var attemptStats = _store.Attempts.Values
-            .Where(a => a.UserId == userId)
-            .GroupBy(a => a.ExerciseId)
-            .ToDictionary(
-                g => g.Key,
-                g =>
-                {
-                    var ordered = g.OrderByDescending(a => a.AttemptedAt).ToList();
-                    var latest = ordered[0];
-                    int wrongCount = ordered.Count(a => !a.IsCorrect);
-                    int correctCount = ordered.Count(a => a.IsCorrect);
-                    return new AttemptStat(
-                        IsMastered: latest.IsCorrect,
-                        NeedsRemediation: !latest.IsCorrect,
-                        WrongCount: wrongCount,
-                        CorrectCount: correctCount,
-                        LastAttemptedAt: latest.AttemptedAt);
-                });
+        var attemptStats = BuildAttemptStats(userId);
+
+        if (query.IsOfflineRequest)
+        {
+            return BuildOfflineAndHistoryPack(
+                userId,
+                query,
+                user,
+                userSessionIds,
+                userErrorIds,
+                userErrorCategories,
+                attemptStats);
+        }
 
         var unmasteredWords = _store.DictionaryWords.Values
             .Where(w => w.UserId == userId &&
@@ -186,10 +212,12 @@ public class AdaptivePracticeService
                         e.Category.Equals(query.Category, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        // Дедупликация по содержимому, с приоритетом на упражнения по ошибкам пользователя
+        // Дедупликация по содержимому, с приоритетом на упражнения по ошибкам пользователя и ИИ-задания
         var deduped = rawCandidates
             .OrderByDescending(e => e.DetectedErrorId.HasValue && userErrorIds.Contains(e.DetectedErrorId.Value))
+            .ThenByDescending(e => IsAiPracticeExercise(e, userId))
             .ThenByDescending(e => e.SessionId.HasValue && e.SessionId.Value != Guid.Empty && userSessionIds.Contains(e.SessionId.Value))
+            .ThenByDescending(e => e.CreatedAt)
             .ThenBy(e => e.Order)
             .GroupBy(e => MakeDedupeKey(e.Category, e.Question, e.AudioText), StringComparer.OrdinalIgnoreCase)
             .Select(g => g.First())
@@ -258,6 +286,7 @@ public class AdaptivePracticeService
         }
 
         var selected = new List<Exercise>();
+        int limit = 60;
 
         if (dueFailed.Count > 0 || unseenErrorTargeted.Count > 0 || unseenGeneral.Count > 0)
         {
@@ -266,13 +295,15 @@ public class AdaptivePracticeService
                 .OrderByDescending(e => attemptStats[e.Id].WrongCount)
                 .ThenByDescending(e => attemptStats[e.Id].LastAttemptedAt));
 
-            // 2. Затем целевые упражнения по выявленным ошибкам пользователя
+            // 2. Затем целевые упражнения по выявленным ошибкам пользователя и свежие ИИ-задания
             selected.AddRange(unseenErrorTargeted
-                .OrderByDescending(e => e.DetectedErrorId.HasValue && userErrorIds.Contains(e.DetectedErrorId.Value))
+                .OrderByDescending(e => IsAiPracticeExercise(e, userId))
+                .ThenByDescending(e => e.DetectedErrorId.HasValue && userErrorIds.Contains(e.DetectedErrorId.Value))
+                .ThenByDescending(e => e.CreatedAt)
                 .ThenBy(e => e.Order));
 
             // 3. Затем новые упражнения из каталога, отранжированные по слабым навыкам и словарю
-            int remainingSlots = Math.Max(0, DefaultPracticeLimit - selected.Count);
+            int remainingSlots = Math.Max(0, limit - selected.Count);
             if (remainingSlots > 0 && unseenGeneral.Count > 0)
             {
                 var rankedUnseen = RankUnseenGeneralExercises(
@@ -284,17 +315,25 @@ public class AdaptivePracticeService
                     remainingSlots);
                 selected.AddRange(rankedUnseen);
             }
+
+            // 4. Добавляем уже решённые задания в конец списка, чтобы работал фильтр «Сделанные»
+            if (selected.Count < limit && mastered.Count > 0)
+            {
+                selected.AddRange(mastered
+                    .OrderBy(e => attemptStats[e.Id].LastAttemptedAt)
+                    .Take(limit - selected.Count));
+            }
         }
         else
         {
             // Весь пул освоен: возвращаем старейшие по попытке упражнения (spaced review), не возвращая []
             selected.AddRange(mastered
                 .OrderBy(e => attemptStats[e.Id].LastAttemptedAt)
-                .Take(DefaultPracticeLimit));
+                .Take(limit));
         }
 
-        var finalSelection = selected.Take(DefaultPracticeLimit).ToList();
-        return MapToResponses(finalSelection);
+        var finalSelection = selected.Take(limit).ToList();
+        return MapToResponses(finalSelection, userId, attemptStats);
     }
 
     private void EnsureCatalogSeeded(string lang)
@@ -671,8 +710,7 @@ public class AdaptivePracticeService
             .ToHashSet();
 
         int unseenAiCount = _store.Exercises.Values.Count(e =>
-            e.SessionId == userId &&
-            e.Order < 0 &&
+            IsAiPracticeExercise(e, userId) &&
             e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase) &&
             (query.Category == "all" || e.Category.Equals(query.Category, StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(IntelligentLanguageEngine.NormalizeCefrLevel(e.Level), targetLevel, StringComparison.OrdinalIgnoreCase) &&
@@ -704,8 +742,15 @@ public class AdaptivePracticeService
             .ToList();
 
         var existingQuestions = _store.Exercises.Values
-            .Where(e => e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase))
+            .Where(e => e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase) &&
+                        (!e.SessionId.HasValue ||
+                         e.SessionId.Value == Guid.Empty ||
+                         e.SessionId.Value == userId ||
+                         userSessionIds.Contains(e.SessionId.Value)))
+            .OrderByDescending(e => IsAiPracticeExercise(e, userId))
+            .ThenByDescending(e => e.CreatedAt)
             .Select(e => e.Question)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(12)
             .ToList();
 
@@ -771,12 +816,14 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
             if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
 
             var existingKeys = _store.Exercises.Values
-                .Where(e => e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase))
+                .Where(e => e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase) &&
+                            (!e.SessionId.HasValue || e.SessionId.Value == Guid.Empty || e.SessionId.Value == userId))
                 .Select(e => MakeDedupeKey(e.Category, e.Question, e.AudioText))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             var added = new List<Exercise>();
             int orderCounter = -20;
+            var batchCreatedAt = DateTime.UtcNow;
 
             foreach (var item in doc.RootElement.EnumerateArray())
             {
@@ -863,7 +910,9 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
                     CorrectAnswer = correct,
                     AudioText = string.IsNullOrWhiteSpace(audioText) ? null : audioText,
                     Explanation = explanation,
-                    Order = orderCounter++
+                    Order = orderCounter++,
+                    IsAiGenerated = true,
+                    CreatedAt = batchCreatedAt
                 });
             }
 
@@ -934,7 +983,165 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
         return $"{category.Trim()}_{question.Trim()}_{(audioText ?? "").Trim()}";
     }
 
-    private static List<ExerciseResponse> MapToResponses(List<Exercise> exercises)
+    private List<ExerciseResponse> BuildOfflineAndHistoryPack(
+        Guid userId,
+        PracticeQuery query,
+        User? user,
+        HashSet<Guid> userSessionIds,
+        HashSet<Guid> userErrorIds,
+        HashSet<string> userErrorCategories,
+        Dictionary<Guid, AttemptStat> attemptStats)
+    {
+        var selected = new List<Exercise>();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(Exercise ex)
+        {
+            string key = MakeDedupeKey(ex.Category, ex.Question, ex.AudioText);
+            if (seenKeys.Add(key))
+            {
+                selected.Add(ex);
+            }
+        }
+
+        // 1. Все сохранённые ИИ-задания пользователя по текущему языку (сначала самые свежие, независимо от статуса решения и уровня)
+        var userAiExercises = _store.Exercises.Values
+            .Where(e => IsEligibleForUser(e, userId, query.Language, userSessionIds, userErrorIds) &&
+                        IsAiPracticeExercise(e, userId))
+            .OrderByDescending(e => e.CreatedAt)
+            .ThenBy(e => e.Order)
+            .ToList();
+
+        foreach (var ex in userAiExercises)
+        {
+            if (selected.Count >= MaxHistoryLimit) break;
+            TryAdd(ex);
+        }
+
+        // 2. Остальные задания из личной истории попыток пользователя по текущему языку
+        var attemptedExercises = _store.Exercises.Values
+            .Where(e => IsEligibleForUser(e, userId, query.Language, userSessionIds, userErrorIds) &&
+                        !IsAiPracticeExercise(e, userId) &&
+                        attemptStats.ContainsKey(e.Id))
+            .OrderByDescending(e => attemptStats[e.Id].LastAttemptedAt)
+            .ToList();
+
+        foreach (var ex in attemptedExercises)
+        {
+            if (selected.Count >= MaxHistoryLimit) break;
+            TryAdd(ex);
+        }
+
+        // 3. Если сохранённых заданий меньше базового офлайн-пакета — дополняем базовыми упражнениями каталога для офлайн-доступа
+        if (selected.Count < DefaultPracticeLimit)
+        {
+            var unmasteredWords = _store.DictionaryWords.Values
+                .Where(w => w.UserId == userId &&
+                            !w.IsMastered &&
+                            w.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase))
+                .Select(w => w.Word.Trim())
+                .Where(w => w.Length >= 3)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var catalogCandidates = _store.Exercises.Values
+                .Where(e => IsEligibleForUser(e, userId, query.Language, userSessionIds, userErrorIds))
+                .Where(e => !seenKeys.Contains(MakeDedupeKey(e.Category, e.Question, e.AudioText)))
+                .ToList();
+
+            if (query.Level != "all")
+            {
+                var exactLevel = catalogCandidates
+                    .Where(e => string.Equals(
+                        IntelligentLanguageEngine.NormalizeCefrLevel(e.Level),
+                        query.Level,
+                        StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (exactLevel.Count > 0)
+                {
+                    catalogCandidates = exactLevel;
+                }
+            }
+
+            int slots = DefaultPracticeLimit - selected.Count;
+            var rankedFallback = RankUnseenGeneralExercises(
+                catalogCandidates,
+                query with { Category = "all" },
+                user,
+                userErrorCategories,
+                unmasteredWords,
+                slots);
+
+            foreach (var ex in rankedFallback)
+            {
+                TryAdd(ex);
+            }
+        }
+
+        return MapToResponses(selected, userId, attemptStats);
+    }
+
+    private HashSet<Guid> GetUserErrorIds(Guid userId, string language, HashSet<Guid> userSessionIds)
+    {
+        _store.Users.TryGetValue(userId, out var user);
+        var userPlacementIds = _store.PlacementTests.Values
+            .Where(pt => pt.UserId == userId)
+            .Select(pt => pt.Id)
+            .ToHashSet();
+
+        return _store.Errors.Values
+            .Where(e =>
+                e.SessionId == userId ||
+                (userSessionIds.Contains(e.SessionId) &&
+                 _store.Sessions.TryGetValue(e.SessionId, out var sess) &&
+                 sess.LanguageCode.Equals(language, StringComparison.OrdinalIgnoreCase)) ||
+                (userPlacementIds.Contains(e.SessionId) &&
+                 IsPlacementErrorForLanguage(e.SessionId, user, language)))
+            .Select(e => e.Id)
+            .ToHashSet();
+    }
+
+    private Dictionary<Guid, AttemptStat> BuildAttemptStats(Guid userId)
+    {
+        return _store.Attempts.Values
+            .Where(a => a.UserId == userId)
+            .GroupBy(a => a.ExerciseId)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var ordered = g.OrderByDescending(a => a.AttemptedAt).ToList();
+                    var latest = ordered[0];
+                    int wrongCount = ordered.Count(a => !a.IsCorrect);
+                    int correctCount = ordered.Count(a => a.IsCorrect);
+                    return new AttemptStat(
+                        IsMastered: latest.IsCorrect,
+                        NeedsRemediation: !latest.IsCorrect,
+                        WrongCount: wrongCount,
+                        CorrectCount: correctCount,
+                        TotalAttempts: ordered.Count,
+                        LastUserAnswer: latest.UserAnswer,
+                        LastAttemptedAt: latest.AttemptedAt);
+                });
+    }
+
+    private static bool IsAiPracticeExercise(Exercise ex, Guid userId)
+    {
+        return ex.SessionId == userId && (ex.IsAiGenerated || ex.Order < 0);
+    }
+
+    private static DateTime GetHistorySortTimestamp(Exercise ex, Dictionary<Guid, AttemptStat> attemptStats)
+    {
+        if (attemptStats.TryGetValue(ex.Id, out var stat) && stat.LastAttemptedAt > ex.CreatedAt)
+        {
+            return stat.LastAttemptedAt;
+        }
+        return ex.CreatedAt;
+    }
+
+    private static List<ExerciseResponse> MapToResponses(
+        List<Exercise> exercises,
+        Guid userId,
+        Dictionary<Guid, AttemptStat> attemptStats)
     {
         int order = 1;
         return exercises.Select(e =>
@@ -952,6 +1159,8 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
                 options = new();
             }
 
+            attemptStats.TryGetValue(e.Id, out var stat);
+
             return new ExerciseResponse
             {
                 Id = e.Id,
@@ -964,7 +1173,13 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
                 Options = options,
                 Explanation = e.Explanation,
                 AudioText = e.AudioText,
-                Order = order++
+                Order = order++,
+                IsAiGenerated = IsAiPracticeExercise(e, userId),
+                CreatedAt = e.CreatedAt,
+                AttemptsCount = stat?.TotalAttempts ?? 0,
+                IsMastered = stat?.IsMastered ?? false,
+                LastUserAnswer = stat?.LastUserAnswer,
+                LastAttemptedAt = stat?.LastAttemptedAt
             };
         }).ToList();
     }
@@ -974,6 +1189,8 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
         bool NeedsRemediation,
         int WrongCount,
         int CorrectCount,
+        int TotalAttempts,
+        string? LastUserAnswer,
         DateTime LastAttemptedAt
     );
 }

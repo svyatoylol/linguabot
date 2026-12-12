@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LinguaBot.Models;
+using Microsoft.AspNetCore.Identity;
 
 namespace LinguaBot.Services;
 
@@ -30,6 +31,10 @@ public class LinguaDataStore
     public ConcurrentDictionary<Guid, UserAchievement> Achievements { get; } = new();
     public ConcurrentDictionary<Guid, PersonalRecommendation> Recommendations { get; } = new();
     public ConcurrentDictionary<Guid, PlacementTestSession> PlacementTests { get; } = new();
+    public ConcurrentDictionary<Guid, PushSubscriptionEntity> PushSubscriptions { get; } = new();
+    public ConcurrentDictionary<Guid, UserNotification> Notifications { get; } = new();
+    public string? VapidPublicKey { get; set; }
+    public string? VapidPrivateKey { get; set; }
     public AiSettings CurrentAiSettings { get; set; } = new();
     public bool IsDatabaseAvailable { get; set; } = false;
 
@@ -56,17 +61,67 @@ public class LinguaDataStore
         LoadFromDisk();
     }
 
+    private static readonly PasswordHasher<User> PasswordHasher = new();
+
+    public static string HashPassword(User user, string password)
+    {
+        return PasswordHasher.HashPassword(user, password);
+    }
+
     public static string HashPassword(string password)
     {
-        using var sha256 = SHA256.Create();
-        var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + "_linguabot_salt_2026"));
-        return Convert.ToBase64String(bytes);
+        return PasswordHasher.HashPassword(new User(), password);
+    }
+
+    public static bool VerifyPassword(User user, string password, string? hash, out bool needsRehash)
+    {
+        needsRehash = false;
+        if (string.IsNullOrEmpty(hash)) return false;
+
+        try
+        {
+            var result = PasswordHasher.VerifyHashedPassword(user, hash, password);
+            if (result == PasswordVerificationResult.Success)
+            {
+                return true;
+            }
+            if (result == PasswordVerificationResult.SuccessRehashNeeded)
+            {
+                needsRehash = true;
+                return true;
+            }
+        }
+        catch (FormatException)
+        {
+            // Legacy non-Identity hash format (e.g. static-salt SHA-256)
+        }
+
+        // Constant-time fallback verification for legacy static-salt SHA-256 hashes (32 bytes = 44 base64 chars)
+        byte[] storedBytes;
+        try
+        {
+            storedBytes = Convert.FromBase64String(hash);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        if (storedBytes.Length != 32) return false;
+
+        var legacyBytes = SHA256.HashData(Encoding.UTF8.GetBytes(password + "_linguabot_salt_2026"));
+        if (CryptographicOperations.FixedTimeEquals(legacyBytes, storedBytes))
+        {
+            needsRehash = true;
+            return true;
+        }
+
+        return false;
     }
 
     public static bool VerifyPassword(string password, string? hash)
     {
-        if (string.IsNullOrEmpty(hash)) return false;
-        return HashPassword(password) == hash;
+        return VerifyPassword(new User(), password, hash, out _);
     }
 
     public User GetOrCreateUser(Guid? guestId)
@@ -288,16 +343,7 @@ public class LinguaDataStore
             grammarSub = "Согласование времён и косвенная речь в рабочих обсуждениях (said that he was ready)";
         }
 
-        string aiProviderName = CurrentAiSettings?.Provider switch
-        {
-            "deepseek" => "DeepSeek AI",
-            "groq" => "Groq LPU AI",
-            "openai" => "OpenAI ChatGPT",
-            "openrouter" => "OpenRouter AI",
-            "ollama" => "Ollama Local AI",
-            "offline" => "LinguaBot Engine",
-            _ => "Gemini AI"
-        };
+        string aiProviderName = "LinguaBot Engine";
 
         var items = new[]
         {
@@ -445,85 +491,192 @@ public class LinguaDataStore
 
     public void AddDefaultRecommendations(Guid userId)
     {
-        var r1 = new PersonalRecommendation
+        EnsureRecommendationsForLanguage(userId, "en");
+    }
+
+    public void EnsureRecommendationsForLanguage(Guid userId, string? languageCode)
+    {
+        string lang = string.IsNullOrWhiteSpace(languageCode) ? "en" : languageCode.Trim().ToLowerInvariant();
+        lock (_lock)
         {
-            UserId = userId,
-            Topic = "Present Perfect vs Past Simple",
-            Description = "В последних диалогах вы путали времена при описании личного опыта. Рекомендуем короткую практику.",
-            RecommendedAction = "exercise",
-            TargetId = "grammar_past_perfect"
-        };
-        var r2 = new PersonalRecommendation
-        {
-            UserId = userId,
-            Topic = "Вежливые просьбы в отеле",
-            Description = "Закрепите конструкции «Could I have...» и «Would it be possible...» в диалоге.",
-            RecommendedAction = "dialogue",
-            TargetId = "hotel"
-        };
-        Recommendations[r1.Id] = r1;
-        Recommendations[r2.Id] = r2;
+            bool hasForLang = Recommendations.Values.Any(r =>
+                r.UserId == userId &&
+                r.IsActive &&
+                (string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode).Equals(lang, StringComparison.OrdinalIgnoreCase));
+
+            if (hasForLang) return;
+
+            var (r1Topic, r1Desc, r1Target, r2Topic, r2Desc, r2Target) = lang switch
+            {
+                "es" => (
+                    "Ser vs Estar и предлоги в речи",
+                    "Закрепите различие между постоянными и временными состояниями в испанском языке.",
+                    "grammar_ser_estar",
+                    "Вежливые просьбы в отеле (Español)",
+                    "Потренируйте фразы «Quisiera una habitación...» и «¿Podría ayudarme?» в диалоге.",
+                    "hotel"
+                ),
+                "pl" => (
+                    "Вежливые формы и падежи (Polski)",
+                    "Отработайте базовые конструкции «Poproszę...» и «Czy mogę...» в повседневной речи.",
+                    "grammar_pl_cases",
+                    "Заказ в кафе на польском (Polski)",
+                    "Закрепите живую беседу с официантом: «Poproszę kawę z mlekiem» и счёт.",
+                    "cafe"
+                ),
+                "ru" => (
+                    "Стилистика и сложные конструкции (Русский)",
+                    "Потренируйте связки, вводные слова и точный выбор глаголов в диалоге.",
+                    "grammar_ru_style",
+                    "Деловая встреча и аргументация (Русский)",
+                    "Отработайте формулировку позиции и согласование задач в деловой беседе.",
+                    "business-meeting"
+                ),
+                _ => (
+                    "Present Perfect vs Past Simple",
+                    "В последних диалогах вы путали времена при описании личного опыта. Рекомендуем короткую практику.",
+                    "grammar_past_perfect",
+                    "Вежливые просьбы в отеле",
+                    "Закрепите конструкции «Could I have...» и «Would it be possible...» в диалоге.",
+                    "hotel"
+                )
+            };
+
+            var r1 = new PersonalRecommendation
+            {
+                UserId = userId,
+                LanguageCode = lang,
+                Topic = r1Topic,
+                Description = r1Desc,
+                RecommendedAction = "exercise",
+                TargetId = r1Target
+            };
+            var r2 = new PersonalRecommendation
+            {
+                UserId = userId,
+                LanguageCode = lang,
+                Topic = r2Topic,
+                Description = r2Desc,
+                RecommendedAction = "dialogue",
+                TargetId = r2Target
+            };
+            Recommendations[r1.Id] = r1;
+            Recommendations[r2.Id] = r2;
+            SaveToDisk();
+        }
     }
 
     public void UpdateRecommendationsFromErrors(Guid userId, string? languageCode = null)
     {
         lock (_lock)
         {
+            Users.TryGetValue(userId, out var user);
+            string targetLang = !string.IsNullOrWhiteSpace(languageCode)
+                ? languageCode.Trim().ToLowerInvariant()
+                : (user?.Settings?.LearningLanguage ?? "en").Trim().ToLowerInvariant();
+
+            var langSessionIds = Sessions.Values
+                .Where(s => s.UserId == userId && s.LanguageCode.Equals(targetLang, StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.Id)
+                .ToHashSet();
+
+            var langProfileIds = user?.LanguageProfiles
+                .Where(p => p.LanguageCode.Equals(targetLang, StringComparison.OrdinalIgnoreCase))
+                .Select(p => p.Id)
+                .ToHashSet() ?? new HashSet<Guid>();
+
+            var langPlacementIds = PlacementTests.Values
+                .Where(pt => pt.UserId == userId && langProfileIds.Contains(pt.LanguageProfileId))
+                .Select(pt => pt.Id)
+                .ToHashSet();
+
             var userErrors = Errors.Values
-            .Where(e => e.SessionId == userId ||
-                        Sessions.Values.Any(s => s.UserId == userId && s.Id == e.SessionId) ||
-                        PlacementTests.Values.Any(pt => pt.UserId == userId && pt.Id == e.SessionId))
-            .OrderByDescending(e => e.CreatedAt)
-            .Take(10)
-            .ToList();
+                .Where(e => langSessionIds.Contains(e.SessionId) || langPlacementIds.Contains(e.SessionId))
+                .OrderByDescending(e => e.CreatedAt)
+                .Take(10)
+                .ToList();
 
-        var existing = Recommendations.Values.Where(r => r.UserId == userId).ToList();
+            EnsureRecommendationsForLanguage(userId, targetLang);
 
-        bool hasReported = userErrors.Any(e => e.Explanation.Contains("Reported", StringComparison.OrdinalIgnoreCase) || e.Explanation.Contains("согласован", StringComparison.OrdinalIgnoreCase));
-        bool hasToBe = userErrors.Any(e => e.Explanation.Contains("Present Simple", StringComparison.OrdinalIgnoreCase) || e.OriginalText.Contains("am work", StringComparison.OrdinalIgnoreCase));
+            var existing = Recommendations.Values
+                .Where(r => r.UserId == userId &&
+                            (string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode).Equals(targetLang, StringComparison.OrdinalIgnoreCase))
+                .ToList();
 
-        if (hasReported)
-        {
-            var r = existing.FirstOrDefault(x => x.TargetId == "grammar_reported_speech") ?? new PersonalRecommendation
+            bool hasReported = userErrors.Any(e => e.Explanation.Contains("Reported", StringComparison.OrdinalIgnoreCase) || e.Explanation.Contains("согласован", StringComparison.OrdinalIgnoreCase));
+            bool hasToBe = userErrors.Any(e => e.Explanation.Contains("Present Simple", StringComparison.OrdinalIgnoreCase) || e.OriginalText.Contains("am work", StringComparison.OrdinalIgnoreCase));
+
+            if (targetLang == "en" && hasReported)
+            {
+                var r = existing.FirstOrDefault(x => x.TargetId == "grammar_reported_speech") ?? new PersonalRecommendation
+                {
+                    UserId = userId,
+                    LanguageCode = targetLang,
+                    TargetId = "grammar_reported_speech"
+                };
+                r.LanguageCode = targetLang;
+                r.Topic = "Reported Speech (согласование времён)";
+                r.Description = "В тестировании или диалоге выявлены неточности в косвенной речи. Рекомендуем закрепить правило сдвига времён.";
+                r.RecommendedAction = "practice";
+                r.IsActive = true;
+                Recommendations[r.Id] = r;
+            }
+
+            if (targetLang == "en" && hasToBe)
+            {
+                var r = existing.FirstOrDefault(x => x.TargetId == "grammar_present_simple") ?? new PersonalRecommendation
+                {
+                    UserId = userId,
+                    LanguageCode = targetLang,
+                    TargetId = "grammar_present_simple"
+                };
+                r.LanguageCode = targetLang;
+                r.Topic = "Present Simple vs to be";
+                r.Description = "Повторите: 'I work' вместо 'I am work'. Вспомогательный глагол to be не используется со смысловыми глаголами.";
+                r.RecommendedAction = "practice";
+                r.IsActive = true;
+                Recommendations[r.Id] = r;
+            }
+
+            bool isWork = (user?.Role ?? "travel") == "work" || (user?.Settings?.Level ?? "").Contains("B2");
+            var rDia = existing.FirstOrDefault(x => x.RecommendedAction == "dialogue") ?? new PersonalRecommendation
             {
                 UserId = userId,
-                TargetId = "grammar_reported_speech"
+                LanguageCode = targetLang
             };
-            r.Topic = "Reported Speech (согласование времён)";
-            r.Description = "В тестировании или диалоге выявлены неточности в косвенной речи. Рекомендуем закрепить правило сдвига времён.";
-            r.RecommendedAction = "practice";
-            r.IsActive = true;
-            Recommendations[r.Id] = r;
-        }
-
-        if (hasToBe)
-        {
-            var r = existing.FirstOrDefault(x => x.TargetId == "grammar_present_simple") ?? new PersonalRecommendation
+            rDia.LanguageCode = targetLang;
+            if (isWork)
             {
-                UserId = userId,
-                TargetId = "grammar_present_simple"
-            };
-            r.Topic = "Present Simple vs to be";
-            r.Description = "Повторите: 'I work' вместо 'I am work'. Вспомогательный глагол to be не используется со смысловыми глаголами.";
-            r.RecommendedAction = "practice";
-            r.IsActive = true;
-            Recommendations[r.Id] = r;
-        }
-
-        Users.TryGetValue(userId, out var user);
-        bool isWork = (user?.Role ?? "travel") == "work" || (user?.Settings?.Level ?? "").Contains("B2");
-        var rDia = existing.FirstOrDefault(x => x.RecommendedAction == "dialogue") ?? new PersonalRecommendation
-        {
-            UserId = userId
-        };
-        rDia.Topic = isWork ? "Деловая встреча и согласование сроков" : "Диалог в отеле: вежливые просьбы";
-        rDia.Description = isWork
-            ? "Отработайте обсуждение статуса проекта, дедлайнов и распределение задач с коллегами."
-            : "Закрепите конструкции «Could I have...» и «Would it be possible...» в диалоге.";
-        rDia.RecommendedAction = "dialogue";
-        rDia.TargetId = isWork ? "business-meeting" : "hotel";
-        rDia.IsActive = true;
-        Recommendations[rDia.Id] = rDia;
+                rDia.Topic = targetLang switch
+                {
+                    "es" => "Reunión de trabajo y plazos (Español)",
+                    "pl" => "Spotkanie biznesowe i terminy (Polski)",
+                    "ru" => "Деловая встреча и согласование сроков",
+                    _ => "Деловая встреча и согласование сроков"
+                };
+                rDia.Description = "Отработайте обсуждение статуса проекта, дедлайнов и распределение задач с коллегами.";
+                rDia.TargetId = "business-meeting";
+            }
+            else
+            {
+                rDia.Topic = targetLang switch
+                {
+                    "es" => "Диалог в отеле: вежливые просьбы (Español)",
+                    "pl" => "Заказ в кафе и вежливые просьбы (Polski)",
+                    "ru" => "Диалог в отеле: вежливые просьбы",
+                    _ => "Диалог в отеле: вежливые просьбы"
+                };
+                rDia.Description = targetLang switch
+                {
+                    "es" => "Закрепите конструкции «Quisiera...» и «¿Podría ayudarme?» в диалоге.",
+                    "pl" => "Закрепите конструкции «Poproszę...» и «Czy mogę prosić...» в диалоге.",
+                    _ => "Закрепите конструкции «Could I have...» и «Would it be possible...» в диалоге."
+                };
+                rDia.TargetId = targetLang == "pl" ? "cafe" : "hotel";
+            }
+            rDia.RecommendedAction = "dialogue";
+            rDia.IsActive = true;
+            Recommendations[rDia.Id] = rDia;
 
             SaveToDisk();
         }
@@ -551,6 +704,22 @@ public class LinguaDataStore
                         UnlockedAt = DateTime.UtcNow
                     };
                     Achievements[ach.Id] = ach;
+
+                    var dedupeKey = $"achievement:{code}";
+                    if (!Notifications.Values.Any(n => n.UserId == userId && n.DedupeKey == dedupeKey))
+                    {
+                        var notif = new UserNotification
+                        {
+                            UserId = userId,
+                            Type = "progress_achievement",
+                            Title = $"{icon} Новое достижение: {title}",
+                            Body = desc,
+                            Url = "/#progress",
+                            DedupeKey = dedupeKey,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        Notifications[notif.Id] = notif;
+                    }
                 }
             }
 
@@ -599,6 +768,10 @@ public class LinguaDataStore
                     Achievements = Achievements.Values.ToList(),
                     Recommendations = Recommendations.Values.ToList(),
                     PlacementTests = PlacementTests.Values.ToList(),
+                    PushSubscriptions = PushSubscriptions.Values.ToList(),
+                    Notifications = Notifications.Values.ToList(),
+                    VapidPublicKey = VapidPublicKey,
+                    VapidPrivateKey = VapidPrivateKey,
                     CurrentAiSettings = CurrentAiSettings
                 };
 
@@ -667,7 +840,20 @@ public class LinguaDataStore
                         storeModified = true;
                     }
 
-                    string dedupeKey = $"{ex.Category}_{ex.LanguageCode}_{ex.Question.Trim()}_{(ex.AudioText ?? "").Trim()}";
+                    if (!ex.IsAiGenerated &&
+                        ex.SessionId.HasValue &&
+                        ex.SessionId.Value != Guid.Empty &&
+                        ex.Order < 0 &&
+                        Users.ContainsKey(ex.SessionId.Value))
+                    {
+                        ex.IsAiGenerated = true;
+                        storeModified = true;
+                    }
+
+                    string ownerScope = ex.SessionId.HasValue && ex.SessionId.Value != Guid.Empty
+                        ? ex.SessionId.Value.ToString("N")
+                        : "catalog";
+                    string dedupeKey = $"{ownerScope}_{ex.Category}_{ex.LanguageCode}_{ex.Question.Trim()}_{(ex.AudioText ?? "").Trim()}";
                     if (seenExKeys.TryGetValue(dedupeKey, out var canonicalId))
                     {
                         duplicateExMap[ex.Id] = canonicalId;
@@ -692,15 +878,19 @@ public class LinguaDataStore
                     }
                 }
 
-                if (duplicateExMap.Count > 0 || storeModified)
-                {
-                    SaveToDisk();
-                }
                 foreach (var d in data.DictionaryWords ?? Enumerable.Empty<DictionaryWord>()) DictionaryWords[d.Id] = d;
                 foreach (var p in data.DailyPlanItems ?? Enumerable.Empty<DailyPlanItem>()) DailyPlanItems[p.Id] = p;
                 foreach (var ac in data.Achievements ?? Enumerable.Empty<UserAchievement>()) Achievements[ac.Id] = ac;
-                foreach (var r in data.Recommendations ?? Enumerable.Empty<PersonalRecommendation>()) Recommendations[r.Id] = r;
+                foreach (var r in data.Recommendations ?? Enumerable.Empty<PersonalRecommendation>())
+                {
+                    if (string.IsNullOrWhiteSpace(r.LanguageCode)) r.LanguageCode = "en";
+                    Recommendations[r.Id] = r;
+                }
                 foreach (var pt in data.PlacementTests ?? Enumerable.Empty<PlacementTestSession>()) PlacementTests[pt.Id] = pt;
+                foreach (var sub in data.PushSubscriptions ?? Enumerable.Empty<PushSubscriptionEntity>()) PushSubscriptions[sub.Id] = sub;
+                foreach (var notif in data.Notifications ?? Enumerable.Empty<UserNotification>()) Notifications[notif.Id] = notif;
+                if (!string.IsNullOrWhiteSpace(data.VapidPublicKey)) VapidPublicKey = data.VapidPublicKey;
+                if (!string.IsNullOrWhiteSpace(data.VapidPrivateKey)) VapidPrivateKey = data.VapidPrivateKey;
                 if (data.CurrentAiSettings != null)
                 {
                     CurrentAiSettings = data.CurrentAiSettings;
@@ -710,6 +900,11 @@ public class LinguaDataStore
                         CurrentAiSettings.ProviderModels = new(CurrentAiSettings.ProviderModels, StringComparer.OrdinalIgnoreCase);
                     if (CurrentAiSettings.ProviderBaseUrls != null)
                         CurrentAiSettings.ProviderBaseUrls = new(CurrentAiSettings.ProviderBaseUrls, StringComparer.OrdinalIgnoreCase);
+                }
+
+                if (duplicateExMap.Count > 0 || storeModified)
+                {
+                    SaveToDisk();
                 }
             }
             catch (Exception ex)
@@ -778,6 +973,10 @@ public class LinguaDataStore
         public List<UserAchievement> Achievements { get; set; } = new();
         public List<PersonalRecommendation> Recommendations { get; set; } = new();
         public List<PlacementTestSession> PlacementTests { get; set; } = new();
+        public List<PushSubscriptionEntity> PushSubscriptions { get; set; } = new();
+        public List<UserNotification> Notifications { get; set; } = new();
+        public string? VapidPublicKey { get; set; }
+        public string? VapidPrivateKey { get; set; }
         public AiSettings? CurrentAiSettings { get; set; }
     }
 }

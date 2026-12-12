@@ -2,6 +2,8 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LinguaBot.Endpoints;
+using LinguaBot.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using WebApplication1.Models;
@@ -17,6 +19,7 @@ namespace VoiceService
     {
         private readonly IVoiceOrchestrator _orchestrator;
         private readonly ILogger<VoiceCallHandler> _logger;
+        private readonly LinguaDataStore _store;
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -26,45 +29,80 @@ namespace VoiceService
 
         public VoiceCallHandler(
             IVoiceOrchestrator orchestrator,
-            ILogger<VoiceCallHandler> logger)
+            ILogger<VoiceCallHandler> logger,
+            LinguaDataStore store)
         {
             _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _store = store ?? throw new ArgumentNullException(nameof(store));
         }
 
         /// <summary>
         /// Обработка входящего WebSocket-соединения для голосового звонка.
         /// </summary>
-        public async Task HandleCallAsync(HttpContext context, WebSocket webSocket)
+        public async Task HandleCallAsync(HttpContext context, WebSocket webSocket, Guid? userId = null)
         {
-            // 1. Инициализация параметров звонка из query-параметров
+            var resolvedUserId = userId ?? AuthEndpoints.TryGetCurrentUser(context, _store)?.Id ?? Guid.Empty;
             var query = context.Request.Query;
+            var rawSessionId = query["sessionId"].FirstOrDefault();
+            Guid? initialSessionId = null;
+
+            if (!string.IsNullOrWhiteSpace(rawSessionId))
+            {
+                if (Guid.TryParse(rawSessionId, out var sId) &&
+                    resolvedUserId != Guid.Empty &&
+                    _store.Sessions.TryGetValue(sId, out var ownedSession) &&
+                    ownedSession.UserId == resolvedUserId)
+                {
+                    initialSessionId = sId;
+                }
+                else
+                {
+                    using var errState = new CallState { UserId = resolvedUserId };
+                    await SendJsonAsync(webSocket, errState, new
+                    {
+                        type = "error",
+                        error = "Сессия диалога не найдена."
+                    }, CancellationToken.None);
+                    if (webSocket.State == WebSocketState.Open)
+                    {
+                        try
+                        {
+                            await webSocket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Session not found", CancellationToken.None);
+                        }
+                        catch (WebSocketException) { }
+                    }
+                    return;
+                }
+            }
+
             var callState = new CallState
             {
+                UserId = resolvedUserId,
                 Language = NormalizeLanguage(query["lang"].FirstOrDefault()),
                 Scenario = query["scenario"].FirstOrDefault() ?? "free_talk",
                 Level = query["level"].FirstOrDefault() ?? "A1-A2",
-                SessionId = Guid.TryParse(query["sessionId"].FirstOrDefault(), out var sId) ? sId : null
+                SessionId = initialSessionId
             };
 
             _logger.LogInformation("VoiceCall: Новое соединение звонка. Язык: {Lang}, Сценарий: {Scenario}, Уровень: {Level}",
                 callState.Language, callState.Scenario, callState.Level);
 
-            // Отправляем клиенту подтверждение подключения к звонку
-            await SendJsonAsync(webSocket, callState, new
-            {
-                type = "call_connected",
-                language = callState.Language,
-                scenario = callState.Scenario,
-                level = callState.Level,
-                sessionId = callState.SessionId,
-                message = $"Звонок подключен. Язык общения: {callState.Language}."
-            }, CancellationToken.None);
-
             var buffer = new byte[1024 * 64]; // буфер 64 КБ
 
             try
             {
+                // Отправляем клиенту подтверждение подключения к звонку
+                await SendJsonAsync(webSocket, callState, new
+                {
+                    type = "call_connected",
+                    language = callState.Language,
+                    scenario = callState.Scenario,
+                    level = callState.Level,
+                    sessionId = callState.SessionId,
+                    message = $"Звонок подключен. Язык общения: {callState.Language}."
+                }, CancellationToken.None);
+
                 while (webSocket.State == WebSocketState.Open)
                 {
                     var receiveResult = await webSocket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
@@ -90,8 +128,8 @@ namespace VoiceService
                         audioStream.Position = 0;
                         var turnCts = callState.NewTurn();
 
-                        // Асинхронно обрабатываем голосовую реплику
-                        _ = ProcessTurnAsync(webSocket, audioStream, "speech.webm", callState, null, turnCts.Token);
+                        // Асинхронно обрабатываем голосовую реплику и отслеживаем задачу на время звонка
+                        callState.TrackTurn(ProcessTurnAsync(webSocket, audioStream, "speech.webm", callState, null, turnCts.Token));
                     }
                     // 2. Клиент отправил текстовую команду (JSON)
                     else if (receiveResult.MessageType == WebSocketMessageType.Text)
@@ -121,7 +159,8 @@ namespace VoiceService
             finally
             {
                 callState.CancelTurn();
-                callState.SendLock.Dispose();
+                await callState.WaitForActiveTurnsAsync(TimeSpan.FromSeconds(5));
+                callState.Dispose();
                 _logger.LogInformation("VoiceCall: Звонок завершен.");
             }
         }
@@ -150,7 +189,29 @@ namespace VoiceService
                         }
                         if (root.TryGetProperty("scenario", out var scProp)) state.Scenario = scProp.GetString() ?? state.Scenario;
                         if (root.TryGetProperty("level", out var lvlProp)) state.Level = lvlProp.GetString() ?? state.Level;
-                        if (root.TryGetProperty("sessionId", out var sProp) && Guid.TryParse(sProp.GetString(), out var sId)) state.SessionId = sId;
+                        if (root.TryGetProperty("sessionId", out var sProp) && sProp.ValueKind != JsonValueKind.Null)
+                        {
+                            var rawSid = sProp.GetString();
+                            if (!string.IsNullOrWhiteSpace(rawSid))
+                            {
+                                if (Guid.TryParse(rawSid, out var sId) &&
+                                    state.UserId != Guid.Empty &&
+                                    _store.Sessions.TryGetValue(sId, out var ownedSession) &&
+                                    ownedSession.UserId == state.UserId)
+                                {
+                                    state.SessionId = sId;
+                                }
+                                else
+                                {
+                                    await SendJsonAsync(webSocket, state, new
+                                    {
+                                        type = "error",
+                                        error = "Сессия диалога не найдена."
+                                    }, CancellationToken.None);
+                                    break;
+                                }
+                            }
+                        }
 
                         await SendJsonAsync(webSocket, state, new
                         {
@@ -183,7 +244,7 @@ namespace VoiceService
                                 var format = root.TryGetProperty("format", out var fProp) ? fProp.GetString() ?? "webm" : "webm";
 
                                 var turnCts = state.NewTurn();
-                                _ = ProcessTurnAsync(webSocket, stream, $"speech.{format}", state, transcript, turnCts.Token);
+                                state.TrackTurn(ProcessTurnAsync(webSocket, stream, $"speech.{format}", state, transcript, turnCts.Token));
                             }
                         }
                         break;
@@ -196,7 +257,7 @@ namespace VoiceService
                             if (!string.IsNullOrWhiteSpace(text))
                             {
                                 var turnCts = state.NewTurn();
-                                _ = ProcessTextTurnAsync(webSocket, text, state, turnCts.Token);
+                                state.TrackTurn(ProcessTextTurnAsync(webSocket, text, state, turnCts.Token));
                             }
                         }
                         break;
@@ -249,7 +310,8 @@ namespace VoiceService
                     state.Language,
                     state.Level,
                     ct,
-                    fallbackTranscript);
+                    fallbackTranscript,
+                    state.UserId == Guid.Empty ? null : state.UserId);
 
                 if (ct.IsCancellationRequested || webSocket.State != WebSocketState.Open) return;
 
@@ -296,7 +358,8 @@ namespace VoiceService
                     state.Language,
                     state.Level,
                     null,
-                    ct);
+                    ct,
+                    state.UserId == Guid.Empty ? null : state.UserId);
 
                 if (ct.IsCancellationRequested || webSocket.State != WebSocketState.Open) return;
 
@@ -374,43 +437,129 @@ namespace VoiceService
 
         private static async Task SendJsonAsync(WebSocket socket, CallState state, object payload, CancellationToken ct)
         {
-            if (socket.State != WebSocketState.Open) return;
+            if (state.IsDisposed || socket.State != WebSocketState.Open) return;
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var bytes = Encoding.UTF8.GetBytes(json);
-            await state.SendLock.WaitAsync(ct);
             try
             {
-                if (socket.State == WebSocketState.Open)
+                await state.SendLock.WaitAsync(ct);
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!state.IsDisposed && socket.State == WebSocketState.Open)
                 {
                     await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
                 }
             }
+            catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException or WebSocketException)
+            {
+                // Сокет закрыт или операция отменена во время отправки
+            }
             finally
             {
-                state.SendLock.Release();
+                try
+                {
+                    state.SendLock.Release();
+                }
+                catch (ObjectDisposedException) { }
             }
         }
 
-        private class CallState
+        private sealed class CallState : IDisposable
         {
+            private readonly object _turnsLock = new();
+            private readonly HashSet<Task> _activeTurns = new();
+            private readonly List<CancellationTokenSource> _createdCts = new();
+            private volatile bool _disposed;
+
+            public Guid UserId { get; set; }
             public string Language { get; set; } = "en";
             public string Scenario { get; set; } = "free_talk";
             public string Level { get; set; } = "A1-A2";
             public Guid? SessionId { get; set; }
             public SemaphoreSlim SendLock { get; } = new(1, 1);
-            public CancellationTokenSource? CurrentTurnCts { get; set; }
+            public CancellationTokenSource? CurrentTurnCts { get; private set; }
+            public bool IsDisposed => _disposed;
 
             public CancellationTokenSource NewTurn()
             {
-                CurrentTurnCts?.Cancel();
-                CurrentTurnCts = new CancellationTokenSource();
-                return CurrentTurnCts;
+                lock (_turnsLock)
+                {
+                    if (CurrentTurnCts != null)
+                    {
+                        try { CurrentTurnCts.Cancel(); } catch (ObjectDisposedException) { }
+                    }
+                    var cts = new CancellationTokenSource();
+                    CurrentTurnCts = cts;
+                    _createdCts.Add(cts);
+                    return cts;
+                }
             }
 
             public void CancelTurn()
             {
-                CurrentTurnCts?.Cancel();
-                CurrentTurnCts = null;
+                lock (_turnsLock)
+                {
+                    if (CurrentTurnCts != null)
+                    {
+                        try { CurrentTurnCts.Cancel(); } catch (ObjectDisposedException) { }
+                        CurrentTurnCts = null;
+                    }
+                }
+            }
+
+            public void TrackTurn(Task task)
+            {
+                if (task.IsCompleted) return;
+                lock (_turnsLock)
+                {
+                    _activeTurns.Add(task);
+                }
+                task.ContinueWith(t =>
+                {
+                    lock (_turnsLock)
+                    {
+                        _activeTurns.Remove(t);
+                    }
+                }, TaskScheduler.Default);
+            }
+
+            public async Task WaitForActiveTurnsAsync(TimeSpan timeout)
+            {
+                Task[] snapshot;
+                lock (_turnsLock)
+                {
+                    snapshot = _activeTurns.ToArray();
+                }
+                if (snapshot.Length == 0) return;
+                try
+                {
+                    await Task.WhenAll(snapshot).WaitAsync(timeout);
+                }
+                catch
+                {
+                    // Игнорируем таймаут/отмену при закрытии звонка
+                }
+            }
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                lock (_turnsLock)
+                {
+                    foreach (var cts in _createdCts)
+                    {
+                        try { cts.Dispose(); } catch { }
+                    }
+                    _createdCts.Clear();
+                }
+                SendLock.Dispose();
             }
         }
     }

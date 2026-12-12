@@ -140,14 +140,25 @@ public class ExerciseEvaluationService
             }
         }
         else if (exercise.SessionId.HasValue &&
-                 exercise.SessionId.Value != Guid.Empty &&
-                 _store.Sessions.TryGetValue(exercise.SessionId.Value, out var ownerSession) &&
-                 ownerSession.UserId != userId)
+                 exercise.SessionId.Value != Guid.Empty)
         {
-            return new AttemptEvaluationResult(
-                AttemptEvaluationStatus.NotFound,
-                "exercise_not_found",
-                "Упражнение не найдено.");
+            if (_store.Sessions.TryGetValue(exercise.SessionId.Value, out var ownerSession))
+            {
+                if (ownerSession.UserId != userId)
+                {
+                    return new AttemptEvaluationResult(
+                        AttemptEvaluationStatus.NotFound,
+                        "exercise_not_found",
+                        "Упражнение не найдено.");
+                }
+            }
+            else if (exercise.SessionId.Value != userId)
+            {
+                return new AttemptEvaluationResult(
+                    AttemptEvaluationStatus.NotFound,
+                    "exercise_not_found",
+                    "Упражнение не найдено.");
+            }
         }
 
         bool isCorrect = EvaluateAnswer(exercise, answer);

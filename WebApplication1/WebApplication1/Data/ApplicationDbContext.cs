@@ -245,5 +245,8 @@ public class ApplicationDbContext(
             .WithMany(u => u.Recommendations)
             .HasForeignKey(r => r.UserId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PersonalRecommendation>()
+            .HasIndex(r => new { r.UserId, r.LanguageCode });
     }
 }
