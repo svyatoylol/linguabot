@@ -21,6 +21,14 @@ public static class AuthEndpoints
 
     private static readonly ConcurrentDictionary<string, OtpRecord> PhoneOtps = new(StringComparer.Ordinal);
     private static readonly object OtpLock = new();
+    private sealed class LoginRateRecord
+    {
+        public int FailedCount { get; set; }
+        public DateTime WindowStart { get; set; }
+        public DateTime? LockedUntil { get; set; }
+    }
+    private static readonly ConcurrentDictionary<string, LoginRateRecord> LoginAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object LoginRateLock = new();
 
     private sealed class OtpRecord
     {
@@ -103,6 +111,44 @@ public static class AuthEndpoints
 
             var identifier = req.Email.Trim();
             var password = req.Password.Trim();
+            var clientIp = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var rateKey = $"{clientIp}:{identifier.ToLowerInvariant()}";
+            var nowUtc = DateTime.UtcNow;
+
+            lock (LoginRateLock)
+            {
+                if (LoginAttempts.Count > 1000)
+                {
+                    foreach (var kv in LoginAttempts.ToList())
+                    {
+                        if ((kv.Value.LockedUntil ?? kv.Value.WindowStart.AddMinutes(5)) < nowUtc)
+                            LoginAttempts.TryRemove(kv.Key, out _);
+                    }
+                }
+                if (LoginAttempts.TryGetValue(rateKey, out var rec) && rec.LockedUntil.HasValue && rec.LockedUntil.Value > nowUtc)
+                {
+                    return Results.Json(new { error = "Слишком много неудачных попыток входа. Попробуйте через несколько минут." }, statusCode: 429);
+                }
+            }
+
+            void RecordFailedLogin()
+            {
+                lock (LoginRateLock)
+                {
+                    var now = DateTime.UtcNow;
+                    if (!LoginAttempts.TryGetValue(rateKey, out var rec) || now - rec.WindowStart > TimeSpan.FromMinutes(5))
+                    {
+                        rec = new LoginRateRecord { FailedCount = 0, WindowStart = now };
+                        LoginAttempts[rateKey] = rec;
+                    }
+                    rec.FailedCount++;
+                    if (rec.FailedCount >= 10)
+                    {
+                        rec.LockedUntil = now.AddMinutes(5);
+                    }
+                }
+            }
+
             User? user;
 
             lock (store.SyncRoot)
@@ -130,18 +176,23 @@ public static class AuthEndpoints
 
             if (user == null)
             {
+                RecordFailedLogin();
                 return Results.BadRequest(new { error = "Пользователь не найден. Проверьте логин/Email или зарегистрируйтесь на вкладке «Регистрация»." });
             }
 
             if (string.IsNullOrEmpty(user.PasswordHash))
             {
+                RecordFailedLogin();
                 return Results.BadRequest(new { error = "Для этого аккаунта ещё не установлен пароль. Пожалуйста, перейдите на вкладку «Регистрация»." });
             }
 
             if (!LinguaDataStore.VerifyPassword(user, password, user.PasswordHash, out var needsRehash))
             {
+                RecordFailedLogin();
                 return Results.BadRequest(new { error = "Неверный пароль. Попробуйте ещё раз." });
             }
+
+            LoginAttempts.TryRemove(rateKey, out _);
 
             if (needsRehash)
             {

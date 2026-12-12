@@ -67,6 +67,10 @@ public static class DictionaryEndpoints
             string lang = string.IsNullOrWhiteSpace(req.LanguageCode)
                 ? user.Settings.LearningLanguage.Trim().ToLowerInvariant()
                 : req.LanguageCode.Trim().ToLowerInvariant();
+            if (lang is not ("en" or "es" or "pl" or "ru"))
+            {
+                return Results.BadRequest(new { error = "Неподдерживаемый язык словаря. Допустимые: en, es, pl, ru." });
+            }
 
             lock (store.SyncRoot)
             {
@@ -118,14 +122,16 @@ public static class DictionaryEndpoints
         app.MapPost("/api/dictionary/{id:guid}/review", (Guid id, WordReviewRequest? req, HttpContext ctx, LinguaDataStore store) =>
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
-            if (!store.DictionaryWords.TryGetValue(id, out var word) || word.UserId != user.Id)
-            {
-                return Results.NotFound(new { error = "Слово не найдено в словаре." });
-            }
-
             string result = (req?.Result ?? "remembered").Trim().ToLowerInvariant();
+            DictionaryWord word;
             lock (store.SyncRoot)
             {
+                if (!store.DictionaryWords.TryGetValue(id, out var found) || found.UserId != user.Id)
+                {
+                    return Results.NotFound(new { error = "Слово не найдено в словаре." });
+                }
+                word = found;
+
                 if (result == "remembered" || result == "know")
                 {
                     word.ConsecutiveCorrectAnswers++;

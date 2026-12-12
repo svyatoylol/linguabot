@@ -96,6 +96,11 @@ namespace WebApplication1.Services.Chat
                 {
                     return new ChatExecutionResult(false, null, 404, "Сессия диалога не найдена.");
                 }
+
+                if (!string.Equals(session.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ChatExecutionResult(false, null, 400, "Этот диалог уже завершён.");
+                }
             }
 
             // 2. Валидация языка, сценария и уровня по белому списку
@@ -148,35 +153,41 @@ namespace WebApplication1.Services.Chat
                 // 5. Сохранение сообщений в хранилище и PostgreSQL при наличии активной сессии
                 if (request.SessionId.HasValue)
                 {
+                    var userTs = DateTime.UtcNow;
+                    var botTs = userTs.AddMilliseconds(1);
                     var userMsg = new DialogueMessage
                     {
                         SessionId = request.SessionId.Value,
                         Role = "user",
                         Content = request.Message,
                         IsVoice = request.IsVoice,
-                        CreatedAt = DateTime.UtcNow
+                        CreatedAt = userTs
                     };
                     var botMsg = new DialogueMessage
                     {
                         SessionId = request.SessionId.Value,
                         Role = "assistant",
                         Content = aiText,
-                        CreatedAt = DateTime.UtcNow
+                        CreatedAt = botTs
                     };
 
                     if (_store != null)
                     {
-                        _store.Messages[userMsg.Id] = userMsg;
-                        _store.Messages[botMsg.Id] = botMsg;
-                        if (_store.Sessions.TryGetValue(request.SessionId.Value, out var s))
+                        lock (_store.SyncRoot)
                         {
-                            s.Messages.Add(userMsg);
-                            s.Messages.Add(botMsg);
-                            s.IndependentTurnsCount++;
-                            _store.RecordUserActivity(s.UserId, s.LanguageCode, request.IsVoice ? "phonetics" : "speaking", request.IsVoice ? 3 : 2);
-                            _store.RecordUserActivity(s.UserId, s.LanguageCode, "grammar", 2);
+                            _store.Messages[userMsg.Id] = userMsg;
+                            _store.Messages[botMsg.Id] = botMsg;
+                            _store.Analyses.TryRemove(request.SessionId.Value, out _);
+                            if (_store.Sessions.TryGetValue(request.SessionId.Value, out var s))
+                            {
+                                s.Messages.Add(userMsg);
+                                s.Messages.Add(botMsg);
+                                s.IndependentTurnsCount++;
+                                _store.RecordUserActivity(s.UserId, s.LanguageCode, request.IsVoice ? "phonetics" : "speaking", request.IsVoice ? 3 : 2);
+                                _store.RecordUserActivity(s.UserId, s.LanguageCode, "grammar", 2);
+                            }
+                            _store.SaveToDisk();
                         }
-                        _store.SaveToDisk();
                     }
 
                     if (session != null && (_store == null || _store.IsDatabaseAvailable))

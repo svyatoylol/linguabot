@@ -104,9 +104,12 @@ public static class PlacementTestEndpoints
                 });
             }
 
-            store.PlacementTests[test.Id] = test;
-            user.PlacementTests.Add(test);
-            store.SaveToDisk();
+            lock (store.SyncRoot)
+            {
+                store.PlacementTests[test.Id] = test;
+                user.PlacementTests.Add(test);
+                store.SaveToDisk();
+            }
 
             return Results.Ok(BuildTestResponse(test));
         };
@@ -223,65 +226,69 @@ public static class PlacementTestEndpoints
                 return Results.NotFound(new { error = "Тест не найден." });
             }
 
-            if (test.Status == "Completed")
-            {
-                return Results.Ok(BuildResultResponse(test, user));
-            }
-
-            int correctAnswers = test.Answers.Count(a => a.IsCorrect);
-            test.CorrectAnswers = correctAnswers;
-
-            var basicQuestions = test.Questions
-                .Where(q => q.Order >= 1 && q.Order <= 4)
-                .Select(q => q.Id)
-                .ToHashSet();
-
-            var intermediateQuestions = test.Questions
-                .Where(q => q.Order >= 5 && q.Order <= 8)
-                .Select(q => q.Id)
-                .ToHashSet();
-
-            var advancedQuestions = test.Questions
-                .Where(q => q.Order >= 9 && q.Order <= 12)
-                .Select(q => q.Id)
-                .ToHashSet();
-
-            int basicCorrect = test.Answers.Count(a => a.IsCorrect && basicQuestions.Contains(a.PlacementTestQuestionId));
-            int intermediateCorrect = test.Answers.Count(a => a.IsCorrect && intermediateQuestions.Contains(a.PlacementTestQuestionId));
-            int advancedCorrect = test.Answers.Count(a => a.IsCorrect && advancedQuestions.Contains(a.PlacementTestQuestionId));
-
-            string resultLevel;
-            string levelTitle;
-            if (basicCorrect < 3)
-            {
-                resultLevel = "A1-A2";
-                levelTitle = "Beginner (A1-A2)";
-            }
-            else if (intermediateCorrect < 3)
-            {
-                resultLevel = "B1-B2";
-                levelTitle = "Intermediate (B1-B2)";
-            }
-            else if (advancedCorrect >= 2)
-            {
-                resultLevel = "C1";
-                levelTitle = "Advanced (C1)";
-            }
-            else
-            {
-                resultLevel = "B2";
-                levelTitle = "Upper-Intermediate (B2)";
-            }
-
-            test.ResultLevel = resultLevel;
-            test.Status = "Completed";
-            test.FinishedAt = DateTime.UtcNow;
-
-            // Записываем пробелы входного тестирования в хранилище ошибок для точечных рекомендаций и плана
             string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
             string lang = user.Settings.LearningLanguage;
+            string resultLevel;
+            string levelTitle;
+            int correctAnswers;
+            int basicCorrect;
+            int intermediateCorrect;
+            int advancedCorrect;
+
             lock (store.SyncRoot)
             {
+                if (test.Status == "Completed")
+                {
+                    return Results.Ok(BuildResultResponse(test, user));
+                }
+
+                correctAnswers = test.Answers.Count(a => a.IsCorrect);
+                test.CorrectAnswers = correctAnswers;
+
+                var basicQuestions = test.Questions
+                    .Where(q => q.Order >= 1 && q.Order <= 4)
+                    .Select(q => q.Id)
+                    .ToHashSet();
+
+                var intermediateQuestions = test.Questions
+                    .Where(q => q.Order >= 5 && q.Order <= 8)
+                    .Select(q => q.Id)
+                    .ToHashSet();
+
+                var advancedQuestions = test.Questions
+                    .Where(q => q.Order >= 9 && q.Order <= 12)
+                    .Select(q => q.Id)
+                    .ToHashSet();
+
+                basicCorrect = test.Answers.Count(a => a.IsCorrect && basicQuestions.Contains(a.PlacementTestQuestionId));
+                intermediateCorrect = test.Answers.Count(a => a.IsCorrect && intermediateQuestions.Contains(a.PlacementTestQuestionId));
+                advancedCorrect = test.Answers.Count(a => a.IsCorrect && advancedQuestions.Contains(a.PlacementTestQuestionId));
+
+                if (basicCorrect < 3)
+                {
+                    resultLevel = "A1-A2";
+                    levelTitle = "Beginner (A1-A2)";
+                }
+                else if (intermediateCorrect < 3)
+                {
+                    resultLevel = "B1-B2";
+                    levelTitle = "Intermediate (B1-B2)";
+                }
+                else if (advancedCorrect >= 2)
+                {
+                    resultLevel = "C1";
+                    levelTitle = "Advanced (C1)";
+                }
+                else
+                {
+                    resultLevel = "B1-B2";
+                    levelTitle = "Upper-Intermediate (B1-B2)";
+                }
+
+                test.ResultLevel = resultLevel;
+                test.Status = "Completed";
+                test.FinishedAt = DateTime.UtcNow;
+
                 var incorrectAnswers = test.Answers.Where(a => !a.IsCorrect).ToList();
                 foreach (var inc in incorrectAnswers)
                 {
@@ -305,7 +312,6 @@ public static class PlacementTestEndpoints
                     }
                 }
 
-                // Обновляем профиль протестированного языка и (только если он активный) user.Settings.Level
                 var profile = user.LanguageProfiles.FirstOrDefault(p => p.Id == test.LanguageProfileId)
                     ?? user.LanguageProfiles.FirstOrDefault(p => p.LanguageCode == user.Settings.LearningLanguage);
 
@@ -326,12 +332,11 @@ public static class PlacementTestEndpoints
                     profile.IsPlacementCompleted = true;
                     profile.LastTestedAt = DateTime.UtcNow;
                     if (resultLevel == "C1") { profile.GrammarScore = 88; profile.SpeakingScore = 82; profile.VocabScore = 90; }
-                    else if (resultLevel == "B2") { profile.GrammarScore = 78; profile.SpeakingScore = 74; profile.VocabScore = 80; }
-                    else if (resultLevel == "B1-B2" || resultLevel == "B1") { profile.GrammarScore = 72; profile.SpeakingScore = 68; profile.VocabScore = 75; }
+                    else if (resultLevel == "B1-B2" && intermediateCorrect >= 3) { profile.GrammarScore = 78; profile.SpeakingScore = 74; profile.VocabScore = 80; }
+                    else if (resultLevel == "B1-B2") { profile.GrammarScore = 72; profile.SpeakingScore = 68; profile.VocabScore = 75; }
                     else { profile.GrammarScore = 45; profile.SpeakingScore = 40; profile.VocabScore = 48; }
                 }
 
-                // Плавная автоматическая регенерация плана дня под обновлённый уровень
                 var oldPlans = store.DailyPlanItems.Values
                     .Where(p => p.UserId == user.Id && p.DayDate == today && (string.IsNullOrEmpty(p.LanguageCode) || p.LanguageCode.Equals(lang, StringComparison.OrdinalIgnoreCase)))
                     .ToList();
@@ -343,6 +348,8 @@ public static class PlacementTestEndpoints
 
                 store.EnsureDailyPlan(user.Id, lang, resultLevel, user.Role);
                 store.UpdateRecommendationsFromErrors(user.Id, lang);
+                store.CheckAndAwardAchievements(user.Id);
+                store.SaveToDisk();
             }
 
             var newDailyPlans = store.DailyPlanItems.Values
@@ -358,9 +365,6 @@ public static class PlacementTestEndpoints
                     p.ActionTarget
                 })
                 .ToList();
-
-            store.CheckAndAwardAchievements(user.Id);
-            store.SaveToDisk();
 
             return Results.Ok(new
             {

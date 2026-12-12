@@ -60,35 +60,40 @@ public class DialogueAnalysisService
             CreatedAt = DateTime.UtcNow
         };
 
-        _store.Analyses[analysis.SessionId] = analysis;
-
-        // Сохраняем выявленные ошибки (с дедупликацией по сессии и тексту ошибки)
-        foreach (var err in result.Errors)
+        lock (_store.SyncRoot)
         {
-            if (!_store.Errors.Values.Any(e => e.SessionId == sessionId &&
-                string.Equals(e.OriginalText, err.OriginalText, StringComparison.OrdinalIgnoreCase)))
+            // Сохраняем выявленные ошибки (с дедупликацией по сессии и тексту ошибки)
+            foreach (var err in result.Errors)
             {
-                var de = new DetectedError
+                if (!_store.Errors.Values.Any(e => e.SessionId == sessionId &&
+                    string.Equals(e.OriginalText, err.OriginalText, StringComparison.OrdinalIgnoreCase)))
                 {
-                    SessionId = sessionId,
-                    OriginalText = err.OriginalText,
-                    CorrectedText = err.CorrectedText,
-                    Explanation = err.Explanation,
-                    Category = err.Category,
-                    Severity = err.Severity,
-                    CreatedAt = DateTime.UtcNow
-                };
-                _store.Errors[de.Id] = de;
+                    var de = new DetectedError
+                    {
+                        SessionId = sessionId,
+                        OriginalText = err.OriginalText,
+                        CorrectedText = err.CorrectedText,
+                        Explanation = err.Explanation,
+                        Category = err.Category,
+                        Severity = err.Severity,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    _store.Errors[de.Id] = de;
+                }
             }
-        }
 
-        // Проверяем и начисляем достижения
-        if (session != null)
-        {
-            _store.CheckAndAwardAchievements(session.UserId);
-        }
+            // Учитываем как локально найденные ошибки, так и ошибки из 💡 подсказок ИИ
+            analysis.ErrorCount = _store.Errors.Values.Count(e => e.SessionId == sessionId);
+            _store.Analyses[analysis.SessionId] = analysis;
 
-        _store.SaveToDisk();
+            // Проверяем и начисляем достижения
+            if (session != null)
+            {
+                _store.CheckAndAwardAchievements(session.UserId);
+            }
+
+            _store.SaveToDisk();
+        }
 
         // Попытка асинхронной записи в БД, если PostgreSQL доступен
         if (_store.IsDatabaseAvailable)

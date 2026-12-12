@@ -46,6 +46,14 @@ public static class ExerciseEndpoints
                     message = "Ответ не может быть пустым."
                 });
             }
+            if (req.Answer.Trim().Length > 500)
+            {
+                return Results.BadRequest(new
+                {
+                    error = "answer_too_long",
+                    message = "Ответ слишком длинный (максимум 500 символов)."
+                });
+            }
 
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             var result = evaluator.EvaluateAndRecordAttempt(

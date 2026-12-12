@@ -126,7 +126,20 @@ public class NotificationService
         string title,
         string body,
         string url = "/#today",
-        string? dedupeKey = null)
+        string? dedupeKey = null,
+        bool saveToDisk = true)
+    {
+        return TryEnqueueNotification(userId, type, title, body, url, dedupeKey, saveToDisk).Notification;
+    }
+
+    private (UserNotification Notification, bool Created) TryEnqueueNotification(
+        Guid userId,
+        string type,
+        string title,
+        string body,
+        string url = "/#today",
+        string? dedupeKey = null,
+        bool saveToDisk = true)
     {
         lock (_store.SyncRoot)
         {
@@ -137,7 +150,7 @@ public class NotificationService
                     string.Equals(n.DedupeKey, dedupeKey, StringComparison.OrdinalIgnoreCase));
                 if (existing != null)
                 {
-                    return existing;
+                    return (existing, false);
                 }
             }
 
@@ -154,30 +167,43 @@ public class NotificationService
             };
 
             _store.Notifications[notif.Id] = notif;
-            _store.SaveToDisk();
-            return notif;
+            if (saveToDisk)
+            {
+                _store.SaveToDisk();
+            }
+            return (notif, true);
         }
     }
 
     public void EvaluateAllUsers()
     {
+        bool anyCreated = false;
         foreach (var userId in _store.Users.Keys.ToList())
         {
             try
             {
-                EvaluateDueNotificationsForUser(userId);
+                if (EvaluateDueNotificationsForUser(userId, deferSave: true))
+                {
+                    anyCreated = true;
+                }
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "[Notifications] Failed evaluating user {UserId}", userId);
             }
         }
+
+        if (anyCreated)
+        {
+            _store.SaveToDisk();
+        }
     }
 
-    public void EvaluateDueNotificationsForUser(Guid userId)
+    public bool EvaluateDueNotificationsForUser(Guid userId, bool deferSave = false)
     {
-        if (!_store.Users.TryGetValue(userId, out var user)) return;
+        if (!_store.Users.TryGetValue(userId, out var user) || !user.RemindersEnabled) return false;
 
+        bool anyCreated = false;
         var utcNow = DateTime.UtcNow;
         var offset = ParseTimeZoneOffset(user.TimeZone);
         var localNow = utcNow + offset;
@@ -185,63 +211,73 @@ public class NotificationService
         var utcDate = utcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         // 1. Daily Practice Reminder (strictly opt-in, respects RemindersTime + TimeZone, at most 1/day)
-        if (user.RemindersEnabled)
+        var timeStr = string.IsNullOrWhiteSpace(user.RemindersTime) ? "19:00" : user.RemindersTime.Trim();
+        if (TimeSpan.TryParseExact(timeStr, @"hh\:mm", CultureInfo.InvariantCulture, out var reminderTime))
         {
-            var timeStr = string.IsNullOrWhiteSpace(user.RemindersTime) ? "19:00" : user.RemindersTime.Trim();
-            if (TimeSpan.TryParseExact(timeStr, @"hh\:mm", CultureInfo.InvariantCulture, out var reminderTime))
+            var scheduledLocal = localNow.Date.Add(reminderTime);
+            if (localNow >= scheduledLocal)
             {
-                var scheduledLocal = localNow.Date.Add(reminderTime);
-                if (localNow >= scheduledLocal)
-                {
-                    var todayPlan = _store.DailyPlanItems.Values
-                        .Where(p => p.UserId == userId && (p.DayDate == utcDate || p.DayDate == localDate))
-                        .ToList();
+                var todayPlan = _store.DailyPlanItems.Values
+                    .Where(p => p.UserId == userId && (p.DayDate == utcDate || p.DayDate == localDate))
+                    .ToList();
 
-                    bool allCompleted = todayPlan.Count > 0 && todayPlan.All(p => p.IsCompleted);
-                    if (!allCompleted)
+                bool allCompleted = todayPlan.Count > 0 && todayPlan.All(p => p.IsCompleted);
+                if (!allCompleted)
+                {
+                    int remaining = todayPlan.Count > 0 ? todayPlan.Count(p => !p.IsCompleted) : 4;
+                    if (TryEnqueueNotification(
+                        userId,
+                        "daily_reminder",
+                        "Время практики в LinguaBot!",
+                        $"Запланировано на {timeStr}: осталось {remaining} шага(ов) плана дня (15 минут практики).",
+                        "/#today",
+                        $"daily_reminder:{localDate}",
+                        saveToDisk: !deferSave).Created)
                     {
-                        int remaining = todayPlan.Count > 0 ? todayPlan.Count(p => !p.IsCompleted) : 4;
-                        EnqueueNotification(
-                            userId,
-                            "daily_reminder",
-                            "Время практики в LinguaBot!",
-                            $"Запланировано на {timeStr}: осталось {remaining} шага(ов) плана дня (15 минут практики).",
-                            "/#today",
-                            $"daily_reminder:{localDate}");
+                        anyCreated = true;
                     }
                 }
             }
         }
 
-        // 2. SRS Due Words reminder (at most 1/day when user has user-added due words or reminders enabled)
+        // 2. SRS Due Words reminder (at most 1/day when user has due words)
         var dueWordsCount = _store.DictionaryWords.Values.Count(w =>
             w.UserId == userId &&
             !w.IsMastered &&
-            w.NextReviewAt <= utcNow &&
-            (user.RemindersEnabled || w.AddedAt >= user.CreatedAt.AddSeconds(-1)));
+            w.NextReviewAt <= utcNow);
 
         if (dueWordsCount > 0)
         {
-            EnqueueNotification(
+            if (TryEnqueueNotification(
                 userId,
                 "srs_due",
                 "Повторение слов (SRS)",
                 $"У вас {dueWordsCount} слов(а) готовы к интервальному повторению в словаре.",
                 "/#dictionary",
-                $"srs_due:{utcDate}");
+                $"srs_due:{utcDate}",
+                saveToDisk: !deferSave).Created)
+            {
+                anyCreated = true;
+            }
         }
 
         // 3. Streak milestone notification (for streaks >= 3 days)
         if (user.StreakDays >= 3)
         {
-            EnqueueNotification(
+            if (TryEnqueueNotification(
                 userId,
                 "progress_streak",
                 $"🔥 Серия занятий: {user.StreakDays} дн. подряд!",
                 "Отличный темп! Продолжайте ежедневную практику, чтобы не потерять серию.",
                 "/#progress",
-                $"progress_streak:{user.StreakDays}");
+                $"progress_streak:{user.StreakDays}",
+                saveToDisk: !deferSave).Created)
+            {
+                anyCreated = true;
+            }
         }
+
+        return anyCreated;
     }
 
     public List<UserNotification> GetPendingForUser(Guid userId)

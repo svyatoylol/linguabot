@@ -110,6 +110,14 @@ public class ExerciseEvaluationService
                 "Ответ не может быть пустым.");
         }
 
+        if (answer.Trim().Length > 500)
+        {
+            return new AttemptEvaluationResult(
+                AttemptEvaluationStatus.BadRequest,
+                "answer_too_long",
+                "Ответ слишком длинный (максимум 500 символов).");
+        }
+
         if (!_store.Exercises.TryGetValue(exerciseId, out var exercise))
         {
             return new AttemptEvaluationResult(

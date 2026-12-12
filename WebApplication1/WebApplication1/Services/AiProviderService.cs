@@ -896,7 +896,7 @@ public class AiProviderService : IAiProviderService
             }
         }
 
-        return _engine.TranslateWord(cleanWord, fromLang, toLang);
+        return _engine.TranslateWord(cleanWord, fromLang, toLang ?? "ru");
     }
 
     private static string NormalizeOpenAiEndpoint(string baseUrl, string? provider = null)

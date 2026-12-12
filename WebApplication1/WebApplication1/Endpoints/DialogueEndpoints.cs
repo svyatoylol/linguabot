@@ -316,6 +316,7 @@ public static class DialogueEndpoints
 
             store.Messages[assistantMsg.Id] = assistantMsg;
             session.Messages.Add(assistantMsg);
+            store.Analyses.TryRemove(session.Id, out _);
             store.SaveToDisk();
 
             return Results.Ok(new
@@ -386,6 +387,10 @@ public static class DialogueEndpoints
             session.Status = "Completed";
             session.FinishedAt ??= DateTime.UtcNow;
 
+            if (!wasAlreadyCompleted)
+            {
+                store.Analyses.TryRemove(sessionId, out _);
+            }
             var analysis = await analysisService.AnalyzeAsync(sessionId, ct);
 
             if (!wasAlreadyCompleted)
