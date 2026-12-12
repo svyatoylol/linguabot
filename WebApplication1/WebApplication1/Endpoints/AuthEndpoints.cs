@@ -409,14 +409,10 @@ public static class AuthEndpoints
                     }
                     else
                     {
-                        user = new User
-                        {
-                            Name = displayName,
-                            Email = email,
-                            Settings = new UserSettings()
-                        };
+                        user = store.GetOrCreateUser(null);
+                        user.Name = displayName;
+                        user.Email = email;
                         store.Users[user.Id] = user;
-                        store.EnsureUserDictionaryWords(user.Id, user.Settings.LearningLanguage);
                     }
                     store.SaveToDisk();
                 }
@@ -557,14 +553,10 @@ public static class AuthEndpoints
                     }
                     else
                     {
-                        user = new User
-                        {
-                            Name = displayName,
-                            Email = email,
-                            Settings = new UserSettings()
-                        };
+                        user = store.GetOrCreateUser(null);
+                        user.Name = displayName;
+                        user.Email = email;
                         store.Users[user.Id] = user;
-                        store.EnsureUserDictionaryWords(user.Id, user.Settings.LearningLanguage);
                     }
                     store.SaveToDisk();
                 }

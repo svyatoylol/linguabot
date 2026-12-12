@@ -2049,7 +2049,6 @@ async function loadPracticeExercises(category = 'all', refresh = false) {
     const isOnline = navigator.onLine;
     mergeExercisesIntoOfflineCache(lang, state.exercises, { replaceAll: isOnline && category === 'offline' });
     updateOfflineStorageBadge(lang);
-    renderExercises(state.exercises);
     if (isOnline && category !== 'offline') {
       preloadUserExerciseHistoryToOfflineCache(lang);
     }

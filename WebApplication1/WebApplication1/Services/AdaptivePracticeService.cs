@@ -722,6 +722,9 @@ public class AdaptivePracticeService
         }
 
         _aiGenerationCooldowns[cooldownKey] = DateTime.UtcNow;
+        bool generatedAny = false;
+        try
+        {
 
         var userSessionIds = _store.Sessions.Values
             .Where(s => s.UserId == userId)
@@ -810,10 +813,8 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
         }
 
         string jsonSlice = rawJson[startIdx..(endIdx + 1)];
-        try
-        {
-            using var doc = JsonDocument.Parse(jsonSlice);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
+        using var doc = JsonDocument.Parse(jsonSlice);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
 
             var existingKeys = _store.Exercises.Values
                 .Where(e => e.LanguageCode.Equals(query.Language, StringComparison.OrdinalIgnoreCase) &&
@@ -926,11 +927,19 @@ Output ONLY a strict JSON array of 4 objects. Each object must have:
                     }
                     _store.SaveToDisk();
                 }
+                generatedAny = true;
             }
         }
         catch
         {
-            // Невалидный JSON от ИИ не должен ломать выдачу практики
+            // Невалидный JSON или сбой ИИ не должен ломать выдачу практики
+        }
+        finally
+        {
+            if (!generatedAny)
+            {
+                _aiGenerationCooldowns.TryRemove(cooldownKey, out _);
+            }
         }
     }
 
