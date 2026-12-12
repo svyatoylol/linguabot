@@ -184,6 +184,10 @@ namespace WebApplication1.Services.Chat
                                 s.Messages.Add(botMsg);
                                 s.IndependentTurnsCount++;
                                 _store.RecordUserActivity(s.UserId, s.LanguageCode, request.IsVoice ? "phonetics" : "speaking", request.IsVoice ? 3 : 2);
+                                if (!request.IsVoice)
+                                {
+                                    _store.RecordUserActivity(s.UserId, s.LanguageCode, "writing", 2);
+                                }
                                 _store.RecordUserActivity(s.UserId, s.LanguageCode, "grammar", 2);
                             }
                             _store.SaveToDisk();

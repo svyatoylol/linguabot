@@ -148,54 +148,34 @@ public class LinguaDataStore
             };
             user.Settings.UserId = user.Id;
 
-            // Языковые профили по умолчанию: EN, ES, PL, RU
+            // Языковые профили по умолчанию: EN, ES, PL, RU (стартовые баллы = 0, растут по мере прохождения)
             user.LanguageProfiles.Add(new UserLanguageProfile
             {
                 UserId = user.Id,
                 LanguageCode = "en",
                 SelectedLevel = "A1-A2",
-                IsSelected = true,
-                GrammarScore = 65,
-                SpeakingScore = 60,
-                PhoneticsScore = 55,
-                VocabScore = 70,
-                WritingScore = 65
+                IsSelected = true
             });
             user.LanguageProfiles.Add(new UserLanguageProfile
             {
                 UserId = user.Id,
                 LanguageCode = "es",
                 SelectedLevel = "A1-A2",
-                IsSelected = false,
-                GrammarScore = 38,
-                SpeakingScore = 31,
-                PhoneticsScore = 44,
-                VocabScore = 57,
-                WritingScore = 35
+                IsSelected = false
             });
             user.LanguageProfiles.Add(new UserLanguageProfile
             {
                 UserId = user.Id,
                 LanguageCode = "pl",
                 SelectedLevel = "A1-A2",
-                IsSelected = false,
-                GrammarScore = 48,
-                SpeakingScore = 42,
-                PhoneticsScore = 40,
-                VocabScore = 52,
-                WritingScore = 46
+                IsSelected = false
             });
             user.LanguageProfiles.Add(new UserLanguageProfile
             {
                 UserId = user.Id,
                 LanguageCode = "ru",
-                SelectedLevel = "C1",
-                IsSelected = false,
-                GrammarScore = 95,
-                SpeakingScore = 95,
-                PhoneticsScore = 95,
-                VocabScore = 95,
-                WritingScore = 95
+                SelectedLevel = "A1-A2",
+                IsSelected = false
             });
 
             // Базовые слова в словарь
@@ -466,20 +446,20 @@ public class LinguaDataStore
                 switch (skillType.ToLowerInvariant())
                 {
                     case "grammar":
-                        profile.GrammarScore = Math.Clamp(profile.GrammarScore + scoreDelta, 15, 100);
+                        profile.GrammarScore = Math.Clamp(profile.GrammarScore + scoreDelta, 0, 100);
                         break;
                     case "speaking":
-                        profile.SpeakingScore = Math.Clamp(profile.SpeakingScore + scoreDelta, 15, 100);
+                        profile.SpeakingScore = Math.Clamp(profile.SpeakingScore + scoreDelta, 0, 100);
                         break;
                     case "phonetics":
-                        profile.PhoneticsScore = Math.Clamp(profile.PhoneticsScore + scoreDelta, 15, 100);
+                        profile.PhoneticsScore = Math.Clamp(profile.PhoneticsScore + scoreDelta, 0, 100);
                         break;
                     case "vocab":
                     case "vocabulary":
-                        profile.VocabScore = Math.Clamp(profile.VocabScore + scoreDelta, 15, 100);
+                        profile.VocabScore = Math.Clamp(profile.VocabScore + scoreDelta, 0, 100);
                         break;
                     case "writing":
-                        profile.WritingScore = Math.Clamp(profile.WritingScore + scoreDelta, 15, 100);
+                        profile.WritingScore = Math.Clamp(profile.WritingScore + scoreDelta, 0, 100);
                         break;
                 }
             }

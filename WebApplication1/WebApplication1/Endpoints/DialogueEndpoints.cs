@@ -219,6 +219,10 @@ public static class DialogueEndpoints
 
             var currentUser = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             store.RecordUserActivity(currentUser.Id, session.LanguageCode, userMsg.IsVoice ? "phonetics" : "speaking", userMsg.IsVoice ? 3 : 2);
+            if (!userMsg.IsVoice)
+            {
+                store.RecordUserActivity(currentUser.Id, session.LanguageCode, "writing", 2);
+            }
             if (!usedHint)
             {
                 store.RecordUserActivity(currentUser.Id, session.LanguageCode, "grammar", 2);

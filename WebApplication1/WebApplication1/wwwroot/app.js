@@ -2739,7 +2739,7 @@ function renderRadarCharts(languages) {
   if (!grid) return;
 
   grid.innerHTML = languages.map(lang => {
-    const skills = lang.skills || { grammar: 65, speaking: 60, phonetics: 55, vocab: 70, writing: 65 };
+    const skills = lang.skills || { grammar: 0, speaking: 0, phonetics: 0, vocab: 0, writing: 0 };
     const chartSvg = generateRadarSvg(skills);
 
     return `
@@ -2825,11 +2825,12 @@ function generateRadarSvg(skills) {
     const ay = center + Math.sin(a) * radius;
     axes.push(`<line class="radar-axis" x1="${center}" y1="${center}" x2="${ax}" y2="${ay}" />`);
 
-    const val = (skills[labels[i]] || 50) / 100;
+    const rawScore = Math.max(0, Math.min(100, Number(skills[labels[i]] ?? 0)));
+    const val = rawScore / 100;
     const px = center + Math.cos(a) * radius * val;
     const py = center + Math.sin(a) * radius * val;
     areaPts.push(`${px},${py}`);
-    points.push(`<circle class="radar-point" cx="${px}" cy="${py}" r="4" data-title="${titles[i]}: ${skills[labels[i]] || 50}%" />`);
+    points.push(`<circle class="radar-point" cx="${px}" cy="${py}" r="4" data-title="${titles[i]}: ${rawScore}%" />`);
 
     const lx = center + Math.cos(a) * (radius + 18);
     const ly = center + Math.sin(a) * (radius + 18);

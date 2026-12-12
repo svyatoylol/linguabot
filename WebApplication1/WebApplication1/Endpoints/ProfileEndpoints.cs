@@ -175,11 +175,11 @@ public static class ProfileEndpoints
                             LanguageCode = l.Code,
                             SelectedLevel = user.Settings.LearningLanguage == l.Code ? user.Settings.Level : "A1-A2",
                             IsSelected = user.Settings.LearningLanguage == l.Code,
-                            GrammarScore = l.Code == "ru" ? 95 : 60,
-                            SpeakingScore = l.Code == "ru" ? 95 : 55,
-                            PhoneticsScore = l.Code == "ru" ? 95 : 50,
-                            VocabScore = l.Code == "ru" ? 95 : 65,
-                            WritingScore = l.Code == "ru" ? 95 : 60
+                            GrammarScore = 0,
+                            SpeakingScore = 0,
+                            PhoneticsScore = 0,
+                            VocabScore = 0,
+                            WritingScore = 0
                         };
                         user.LanguageProfiles.Add(profile);
                     }
@@ -344,6 +344,15 @@ public static class ProfileEndpoints
                 user.StreakDays = 1;
                 user.DaysLearning = 1;
                 user.LastActiveDate = null;
+
+                foreach (var lp in user.LanguageProfiles)
+                {
+                    lp.GrammarScore = 0;
+                    lp.SpeakingScore = 0;
+                    lp.PhoneticsScore = 0;
+                    lp.VocabScore = 0;
+                    lp.WritingScore = 0;
+                }
 
                 store.EnsureDailyPlan(user.Id, user.Settings.LearningLanguage, user.Settings.Level, user.Role);
             }

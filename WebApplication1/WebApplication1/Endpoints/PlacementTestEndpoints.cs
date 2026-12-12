@@ -331,10 +331,10 @@ public static class PlacementTestEndpoints
                     profile.SelectedLevel = resultLevel;
                     profile.IsPlacementCompleted = true;
                     profile.LastTestedAt = DateTime.UtcNow;
-                    if (resultLevel == "C1") { profile.GrammarScore = 88; profile.SpeakingScore = 82; profile.VocabScore = 90; }
-                    else if (resultLevel == "B1-B2" && intermediateCorrect >= 3) { profile.GrammarScore = 78; profile.SpeakingScore = 74; profile.VocabScore = 80; }
-                    else if (resultLevel == "B1-B2") { profile.GrammarScore = 72; profile.SpeakingScore = 68; profile.VocabScore = 75; }
-                    else { profile.GrammarScore = 45; profile.SpeakingScore = 40; profile.VocabScore = 48; }
+                    if (resultLevel == "C1") { profile.GrammarScore = 75; profile.SpeakingScore = 70; profile.PhoneticsScore = 65; profile.VocabScore = 75; profile.WritingScore = 70; }
+                    else if (resultLevel == "B1-B2" && intermediateCorrect >= 3) { profile.GrammarScore = 55; profile.SpeakingScore = 50; profile.PhoneticsScore = 45; profile.VocabScore = 55; profile.WritingScore = 50; }
+                    else if (resultLevel == "B1-B2") { profile.GrammarScore = 45; profile.SpeakingScore = 40; profile.PhoneticsScore = 35; profile.VocabScore = 45; profile.WritingScore = 40; }
+                    else { profile.GrammarScore = 20; profile.SpeakingScore = 15; profile.PhoneticsScore = 15; profile.VocabScore = 20; profile.WritingScore = 15; }
                 }
 
                 var oldPlans = store.DailyPlanItems.Values

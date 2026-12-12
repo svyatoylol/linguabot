@@ -133,6 +133,15 @@ public static class OnboardingEndpoints
                 profile.CurrentLevel = calculatedLevel;
                 profile.IsPlacementCompleted = true;
                 profile.LastTestedAt = DateTime.UtcNow;
+                if (profile.GrammarScore == 0 && profile.SpeakingScore == 0 && profile.PhoneticsScore == 0 && profile.VocabScore == 0 && profile.WritingScore == 0)
+                {
+                    int baseScore = calculatedLevel == "C1" ? 65 : (calculatedLevel == "B1-B2" ? 40 : 15);
+                    profile.GrammarScore = baseScore;
+                    profile.SpeakingScore = baseScore;
+                    profile.PhoneticsScore = baseScore;
+                    profile.VocabScore = baseScore;
+                    profile.WritingScore = baseScore;
+                }
             }
 
             // Автоматическая регенерация плана дня под выявленный уровень

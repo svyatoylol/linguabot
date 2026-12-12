@@ -216,6 +216,11 @@ public class ExerciseEvaluationService
 
             if (isCorrect && !alreadyMastered)
             {
+                if (exercise.Type.Equals("FillInTheBlank", StringComparison.OrdinalIgnoreCase) ||
+                    exercise.Type.Equals("Translation", StringComparison.OrdinalIgnoreCase))
+                {
+                    _store.RecordUserActivity(userId, exerciseLang, "writing", 3, isTaskCompleted: false);
+                }
                 string planStep = skill == "vocab" ? "words" : "grammar";
                 _store.CompleteDailyPlanStep(userId, planStep, exerciseLang);
             }

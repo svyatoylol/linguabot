@@ -64,11 +64,11 @@ public class UserLanguageProfile
 
     public bool IsPlacementCompleted { get; set; }
 
-    public int GrammarScore { get; set; } = 65;
-    public int SpeakingScore { get; set; } = 60;
-    public int PhoneticsScore { get; set; } = 55;
-    public int VocabScore { get; set; } = 70;
-    public int WritingScore { get; set; } = 65;
+    public int GrammarScore { get; set; } = 0;
+    public int SpeakingScore { get; set; } = 0;
+    public int PhoneticsScore { get; set; } = 0;
+    public int VocabScore { get; set; } = 0;
+    public int WritingScore { get; set; } = 0;
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastTestedAt { get; set; }
