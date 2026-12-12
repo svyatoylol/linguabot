@@ -64,6 +64,40 @@
     'Уровень можно изменить в профиле в любой момент.':
       'Your level can be changed in your profile anytime.',
     'Перейти →': 'Go →',
+    'Живые диалоги': 'Live dialogues',
+    '10 прикладных сценариев для жизни и работы': '10 practical scenarios for life and work',
+    'Мягкая обратная связь': 'Gentle feedback',
+    'Бот не перебивает, разбор до 3 ошибок': 'Bot never interrupts, up to 3 errors reviewed',
+    'Режим «Без заготовки»': 'Unscripted mode',
+    'Тренировка спонтанной речи своими словами': 'Practice spontaneous speech in your own words',
+    'ВЫБЕРИТЕ СИТУАЦИЮ': 'CHOOSE A SITUATION',
+    'Каталог диалогов': 'Dialogue catalog',
+    'ЗАКРЕПЛЕНИЕ МАТЕРИАЛА': 'PRACTICE & REVIEW',
+    '↻ Новые задания': '↻ New exercises',
+    'Все типы': 'All types',
+    'История и офлайн': 'History & offline',
+    'НАСТРОЙКИ ПРОФИЛЯ': 'PROFILE SETTINGS',
+    'Личные данные и обучение': 'Personal info & learning',
+    '🔔 Проверить уведомление': '🔔 Test notification',
+    '🔄 Режим «Без заготовки» (Новая попытка)': '🔄 Unscripted mode (New attempt)',
+
+    // Assessment questions
+    'Как вы обычно представитесь на изучаемом языке?': 'How do you usually introduce yourself in the target language?',
+    'Мне пока сложно': 'Still difficult for me',
+    'Я знаю только отдельные слова': 'I only know a few isolated words',
+    'Могу назвать своё имя и город': 'I can say my name and city',
+    'Могу составить простую базовую фразу': 'I can form a simple basic phrase',
+    'Свободно рассказываю о себе': 'I can talk freely about myself',
+    'Использую развёрнутые предложения': 'I use detailed sentences',
+    'Как вы воспринимаете речь носителя на слух?': 'How well do you understand native speakers by ear?',
+    'Понимаю только знакомые слова': 'I only understand familiar words',
+    'Если говорят медленно — улавливаю суть': 'If they speak slowly, I get the gist',
+    'Понимаю общую идею большинства фраз': 'I understand the general idea of most phrases',
+    'Понимаю почти всё, включая нюансы': 'I understand almost everything, including nuances',
+    'Что происходит, когда вам нужно ответить спонтанно без подготовки?': 'What happens when you need to reply spontaneously without preparation?',
+    'Теряюсь и перехожу на русский': 'I get lost and switch to Russian',
+    'Подбираю фразы с паузами, но отвечаю': 'I find phrases with pauses, but I answer',
+    'Могу поддержать диалог на знакомую тему': 'I can keep up a conversation on a familiar topic',
 
     // Benefit strip
     '10 живых сценариев': '10 real-life scenarios',
@@ -259,6 +293,9 @@
     [/^Сделанные\s*\((\d+)\)$/, 'Done ($1)'],
     [/^Реплик:\s*(\d+)\s*·\s*Ошибок:\s*(\d+)$/, 'Turns: $1 · Errors: $2'],
     [/^(\d+)\s*\/\s*20\s*мин$/, '$1 / 20 min'],
+    [/^(\d+)\s*\/\s*20\s*мин\s*\((\d+%)\)$/, '$1 / 20 min ($2)'],
+    [/^Задание\s*#(\d+)$/, 'Exercise #$1'],
+    [/^Продолжить:\s*(.+)$/, (_, s) => 'Continue: ' + (EXACT[s.trim()] || s)],
     [/^(\d+)\s+(?:день|дня|дней)$/, '$1 d'],
     [/^(\d+)\s+(?:слово|слова|слов)$/, '$1 words'],
     [/^Изучено\s*\(SRS\):\s*(\d+)$/, 'Mastered (SRS): $1'],
@@ -404,6 +441,7 @@
     } finally {
       isApplying = false;
     }
+    window.dispatchEvent(new CustomEvent('linguabot:uilangchange', { detail: { lang: normalized } }));
   }
 
   function init() {

@@ -135,7 +135,8 @@ function escapeHTML(str) {
 
 async function apiRequest(path, { method = 'GET', body, headers = {} } = {}) {
   const url = `${CONFIG.apiBase.replace(/\/$/, '')}${path}`;
-  const requestHeaders = { 'Accept': 'application/json', ...headers };
+  const uiLang = (() => { try { return localStorage.getItem('linguabot_ui_lang') === 'en' ? 'en' : 'ru'; } catch { return 'ru'; } })();
+  const requestHeaders = { 'Accept': 'application/json', 'X-Ui-Lang': uiLang, ...headers };
   const options = { method, headers: requestHeaders, credentials: CONFIG.credentials };
 
   if (body !== undefined) {
@@ -3941,4 +3942,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch {}
 
   navigate(initialHash, { skipProfileLoad: initialHash === 'profile' });
+});
+
+window.addEventListener('linguabot:uilangchange', () => {
+  loadDailyPlan().catch(() => {});
+  loadRecommendations().catch(() => {});
 });

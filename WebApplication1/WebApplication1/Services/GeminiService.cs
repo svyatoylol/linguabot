@@ -63,7 +63,8 @@ public class GeminiService
         List<string>? recentScenarios,
         List<string>? recentErrors,
         CancellationToken cancellationToken = default,
-        string? targetLangOverride = null)
+        string? targetLangOverride = null,
+        string uiLang = "ru")
     {
         string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
         string lang = !string.IsNullOrWhiteSpace(targetLangOverride)
@@ -86,10 +87,13 @@ public class GeminiService
             {
                 prompt.AppendLine($"Recent errors to reinforce: {string.Join(", ", recentErrors)}");
             }
+            bool isEnUi = string.Equals(uiLang, "en", StringComparison.OrdinalIgnoreCase);
             prompt.AppendLine("Return a strictly valid JSON array of 4 objects without markdown or commentary. Each object must have:");
             prompt.AppendLine("  stepIndex (integer 1-4),");
-            prompt.AppendLine("  title (short Russian string),");
-            prompt.AppendLine("  subtitle (concise Russian description with specific examples for the target language),");
+            prompt.AppendLine(isEnUi ? "  title (short English string)," : "  title (short Russian string),");
+            prompt.AppendLine(isEnUi
+                ? "  subtitle (concise English description with specific examples for the target language),"
+                : "  subtitle (concise Russian description with specific examples for the target language),");
             prompt.AppendLine("  type ('repetition' for step 1, 'words' for step 2, 'grammar' for step 3, 'dialogue' for step 4),");
             prompt.AppendLine("  actionTarget (target identifier: 'dictionary' for step 1, 'practice:vocabulary' for step 2, 'practice:grammar' for step 3, scenario id e.g. 'cafe'/'hotel'/'interview'/'business-meeting'/'shop' for step 4).");
 

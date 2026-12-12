@@ -12,6 +12,7 @@ public static class DailyPlanAndStatsEndpoints
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string uiLang = GetUiLang(ctx);
             string targetLang = !string.IsNullOrWhiteSpace(language)
                 ? language.ToLowerInvariant().Trim()
                 : (user.Settings.LearningLanguage ?? "en").ToLowerInvariant().Trim();
@@ -21,8 +22,14 @@ public static class DailyPlanAndStatsEndpoints
                 .OrderBy(p => p.StepIndex)
                 .ToList();
 
-            if (existing.Count == 0 || regenerate == true)
+            bool wrongUiLang = existing.Count > 0 && (
+                (uiLang == "en" && existing.Any(p => HasCyrillic(p.Title))) ||
+                (uiLang == "ru" && existing.All(p => !HasCyrillic(p.Title)))
+            );
+
+            if (existing.Count == 0 || regenerate == true || wrongUiLang)
             {
+                var completedByStep = existing.ToDictionary(p => p.StepIndex, p => p.IsCompleted);
                 var recentScenarios = store.Sessions.Values
                     .Where(s => s.UserId == user.Id)
                     .OrderByDescending(s => s.StartedAt)
@@ -32,7 +39,7 @@ public static class DailyPlanAndStatsEndpoints
 
                 var recentErrors = GetRecentUserErrorExplanations(store, user.Id);
 
-                var newItems = await gemini.GenerateDailyPlanAsync(user, recentScenarios, recentErrors, ct, targetLang);
+                var newItems = await gemini.GenerateDailyPlanAsync(user, recentScenarios, recentErrors, ct, targetLang, uiLang);
 
                 if (newItems == null || newItems.Count == 0)
                 {
@@ -43,7 +50,7 @@ public static class DailyPlanAndStatsEndpoints
                         .ToList();
                 }
 
-                if (existing.Count > 0 && regenerate == true)
+                if (existing.Count > 0 && (regenerate == true || wrongUiLang))
                 {
                     foreach (var old in existing)
                     {
@@ -54,6 +61,10 @@ public static class DailyPlanAndStatsEndpoints
                 {
                     ni.UserId = user.Id;
                     ni.LanguageCode = targetLang;
+                    if (wrongUiLang && regenerate != true && completedByStep.TryGetValue(ni.StepIndex, out var wasCompleted))
+                    {
+                        ni.IsCompleted = wasCompleted;
+                    }
                     store.DailyPlanItems[ni.Id] = ni;
                 }
                 store.SaveToDisk();
@@ -223,6 +234,7 @@ public static class DailyPlanAndStatsEndpoints
 
             store.EnsureRecommendationsForLanguage(user.Id, targetLang);
 
+            string uiLang = GetUiLang(ctx);
             var recs = store.Recommendations.Values
                 .Where(r => r.UserId == user.Id &&
                             r.IsActive &&
@@ -231,8 +243,8 @@ public static class DailyPlanAndStatsEndpoints
                 .Select(r => new
                 {
                     r.Id,
-                    r.Topic,
-                    r.Description,
+                    Topic = uiLang == "en" ? TranslateRecommendationTopic(r.Topic, targetLang) : r.Topic,
+                    Description = uiLang == "en" ? TranslateRecommendationDescription(r.Description) : r.Description,
                     r.RecommendedAction,
                     r.TargetId,
                     languageCode = string.IsNullOrWhiteSpace(r.LanguageCode) ? "en" : r.LanguageCode
@@ -536,6 +548,47 @@ public static class DailyPlanAndStatsEndpoints
             .Take(3)
             .Select(e => e.Explanation)
             .ToList();
+    }
+
+    private static string GetUiLang(HttpContext ctx) =>
+        ctx.Request.Headers.TryGetValue("X-Ui-Lang", out var v) &&
+        string.Equals(v.ToString().Trim(), "en", StringComparison.OrdinalIgnoreCase)
+            ? "en"
+            : "ru";
+
+    private static bool HasCyrillic(string? text) =>
+        !string.IsNullOrEmpty(text) && text.Any(c => c >= '\u0400' && c <= '\u04FF');
+
+    private static string TranslateRecommendationTopic(string? topic, string targetLang)
+    {
+        if (string.IsNullOrWhiteSpace(topic) || !HasCyrillic(topic)) return topic ?? "";
+        var langName = targetLang switch
+        {
+            "en" => "English",
+            "es" => "Spanish",
+            "pl" => "Polish",
+            "ru" => "Russian",
+            _ => targetLang.ToUpperInvariant()
+        };
+        if (topic.Contains("Стилистика и сложные конструкции", StringComparison.OrdinalIgnoreCase))
+            return $"Style and complex structures ({langName})";
+        if (topic.Contains("Базовая лексика", StringComparison.OrdinalIgnoreCase))
+            return $"Core vocabulary ({langName})";
+        if (topic.Contains("Грамматика", StringComparison.OrdinalIgnoreCase))
+            return $"Grammar practice ({langName})";
+        if (topic.Contains("Разговорная практика", StringComparison.OrdinalIgnoreCase))
+            return $"Speaking practice ({langName})";
+        return $"Recommended review ({langName})";
+    }
+
+    private static string TranslateRecommendationDescription(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description) || !HasCyrillic(description)) return description ?? "";
+        if (description.Contains("Потренируйте связки", StringComparison.OrdinalIgnoreCase))
+            return "Practice connectors, discourse markers, and precise verb choices in dialogue.";
+        if (description.Contains("Повторите ключевые слова", StringComparison.OrdinalIgnoreCase))
+            return "Review key words and expressions in context.";
+        return "Practice this topic in a short dialogue or adaptive exercise.";
     }
 }
 
