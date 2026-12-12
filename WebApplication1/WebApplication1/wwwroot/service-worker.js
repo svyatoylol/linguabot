@@ -1,11 +1,11 @@
-const CACHE_NAME = 'linguabot-v33-cache';
+const CACHE_NAME = 'linguabot-v37-cache';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/styles.css',
-  '/styles.css?v=32',
+  '/styles.css?v=36',
   '/app.js',
-  '/app.js?v=32',
+  '/app.js?v=36',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png'

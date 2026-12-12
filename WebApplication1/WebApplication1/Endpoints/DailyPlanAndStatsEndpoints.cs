@@ -32,10 +32,7 @@ public static class DailyPlanAndStatsEndpoints
 
                 var recentErrors = GetRecentUserErrorExplanations(store, user.Id);
 
-                var prevLang = user.Settings.LearningLanguage;
-                user.Settings.LearningLanguage = targetLang;
-                var newItems = await gemini.GenerateDailyPlanAsync(user, recentScenarios, recentErrors, ct);
-                user.Settings.LearningLanguage = prevLang ?? "en";
+                var newItems = await gemini.GenerateDailyPlanAsync(user, recentScenarios, recentErrors, ct, targetLang);
 
                 if (newItems == null || newItems.Count == 0)
                 {
@@ -122,22 +119,30 @@ public static class DailyPlanAndStatsEndpoints
 
             var recentErrors = GetRecentUserErrorExplanations(store, user.Id);
 
-            var prevLang = user.Settings.LearningLanguage;
-            user.Settings.LearningLanguage = targetLang;
-            var newItems = await gemini.GenerateDailyPlanAsync(user, recentScenarios, recentErrors, ct);
-            user.Settings.LearningLanguage = prevLang ?? "en";
+            var newItems = await gemini.GenerateDailyPlanAsync(user, recentScenarios, recentErrors, ct, targetLang);
 
-            foreach (var old in existing)
+            if (newItems == null || newItems.Count == 0)
             {
-                store.DailyPlanItems.TryRemove(old.Id, out _);
+                store.EnsureDailyPlan(user.Id, targetLang, user.Settings.Level, user.Role);
+                newItems = store.DailyPlanItems.Values
+                    .Where(p => p.UserId == user.Id && p.DayDate == today && p.LanguageCode.Equals(targetLang, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(p => p.StepIndex)
+                    .ToList();
             }
-            foreach (var ni in newItems)
+            else
             {
-                ni.UserId = user.Id;
-                ni.LanguageCode = targetLang;
-                store.DailyPlanItems[ni.Id] = ni;
+                foreach (var old in existing)
+                {
+                    store.DailyPlanItems.TryRemove(old.Id, out _);
+                }
+                foreach (var ni in newItems)
+                {
+                    ni.UserId = user.Id;
+                    ni.LanguageCode = targetLang;
+                    store.DailyPlanItems[ni.Id] = ni;
+                }
+                store.SaveToDisk();
             }
-            store.SaveToDisk();
 
             var items = newItems.OrderBy(p => p.StepIndex).Select(p => new
             {
@@ -343,10 +348,43 @@ public static class DailyPlanAndStatsEndpoints
                 store.Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user")
             );
 
-            // Динамический расчёт снижения процента ошибок (аналитика прогресса LinguaBot)
-            int errorReductionPercent = completedScenariosCount > 0
-                ? Math.Clamp(35 + (completedScenariosCount * 3) + (masteredWords * 2), 25, 75)
-                : 40;
+            // Честный расчёт снижения процента ошибок на основе реальных диалогов и упражнений
+            var activeOrderedSessions = userSessions
+                .Where(s => s.Status == "Completed" || s.FinishedAt != null || (s.IndependentTurnsCount + s.UsedHintsCount) >= 1 || store.Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user"))
+                .OrderBy(s => s.StartedAt)
+                .ToList();
+
+            int errorReductionPercent = 0;
+            if (activeOrderedSessions.Count >= 2)
+            {
+                int mid = activeOrderedSessions.Count / 2;
+                var firstHalf = activeOrderedSessions.Take(mid).ToList();
+                var secondHalf = activeOrderedSessions.Skip(mid).ToList();
+
+                double ErrRate(List<DialogueSession> list)
+                {
+                    int turns = Math.Max(1, list.Sum(s => Math.Max(1, s.IndependentTurnsCount + s.UsedHintsCount)));
+                    int errs = list.Sum(s => store.Errors.Values.Count(e => e.SessionId == s.Id));
+                    return (double)errs / turns;
+                }
+
+                double earlyRate = ErrRate(firstHalf);
+                double lateRate = ErrRate(secondHalf);
+                if (earlyRate > 0 && lateRate < earlyRate)
+                {
+                    errorReductionPercent = Math.Clamp((int)Math.Round((earlyRate - lateRate) / earlyRate * 100), 0, 90);
+                }
+                else if (userAttempts.Count >= 3)
+                {
+                    int correctCount = userAttempts.Count(a => a.IsCorrect);
+                    errorReductionPercent = Math.Clamp((int)Math.Round((double)correctCount / userAttempts.Count * 100) - 20, 0, 85);
+                }
+            }
+            else if (userAttempts.Count >= 3)
+            {
+                int correctCount = userAttempts.Count(a => a.IsCorrect);
+                errorReductionPercent = Math.Clamp((int)Math.Round((double)correctCount / userAttempts.Count * 100) - 20, 0, 85);
+            }
 
             return Results.Ok(new
             {

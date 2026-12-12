@@ -62,10 +62,13 @@ public class GeminiService
         User user,
         List<string>? recentScenarios,
         List<string>? recentErrors,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? targetLangOverride = null)
     {
         string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        string lang = user.Settings?.LearningLanguage ?? "en";
+        string lang = !string.IsNullOrWhiteSpace(targetLangOverride)
+            ? targetLangOverride.Trim().ToLowerInvariant()
+            : (user.Settings?.LearningLanguage ?? "en");
         string level = user.Settings?.Level ?? "A1-A2";
         string goal = user.Role ?? "travel";
 
@@ -88,7 +91,7 @@ public class GeminiService
             prompt.AppendLine("  title (short Russian string),");
             prompt.AppendLine("  subtitle (concise Russian description with specific examples for the target language),");
             prompt.AppendLine("  type ('repetition' for step 1, 'words' for step 2, 'grammar' for step 3, 'dialogue' for step 4),");
-            prompt.AppendLine("  actionTarget (target identifier: 'dictionary' for step 1, scenario id e.g. 'cafe'/'hotel'/'interview'/'business-meeting'/'shop' for steps 2 and 4, 'practice:grammar' for step 3).");
+            prompt.AppendLine("  actionTarget (target identifier: 'dictionary' for step 1, 'practice:vocabulary' for step 2, 'practice:grammar' for step 3, scenario id e.g. 'cafe'/'hotel'/'interview'/'business-meeting'/'shop' for step 4).");
 
             try
             {
@@ -107,6 +110,9 @@ public class GeminiService
                         string sub = el.TryGetProperty("subtitle", out var s) ? s.GetString() ?? "" : "";
                         string type = el.TryGetProperty("type", out var ty) ? ty.GetString() ?? "repetition" : (idx switch { 1 => "repetition", 2 => "words", 3 => "grammar", _ => "dialogue" });
                         string target = el.TryGetProperty("actionTarget", out var at) ? at.GetString() ?? "dictionary" : (type == "repetition" ? "dictionary" : "cafe");
+                        if (type == "words") target = "practice:vocabulary";
+                        else if (type == "grammar") target = "practice:grammar";
+                        else if (type == "repetition") target = "dictionary";
 
                         planItems.Add(new DailyPlanItem
                         {

@@ -136,10 +136,6 @@ function escapeHTML(str) {
 async function apiRequest(path, { method = 'GET', body, headers = {} } = {}) {
   const url = `${CONFIG.apiBase.replace(/\/$/, '')}${path}`;
   const requestHeaders = { 'Accept': 'application/json', ...headers };
-  const savedUserId = localStorage.getItem('linguabot_user_id');
-  if (savedUserId) {
-    requestHeaders['X-User-Id'] = savedUserId;
-  }
   const options = { method, headers: requestHeaders, credentials: CONFIG.credentials };
 
   if (body !== undefined) {
@@ -604,6 +600,8 @@ function renderAssessmentQuestion() {
   const q = assessmentQuestions[state.assessmentIndex];
   if (!q) return;
 
+  const footer = $('.assessment-footer', $('#assessment-form'));
+  if (footer) footer.hidden = false;
   $('#assessment-step-label').textContent = `Вопрос ${state.assessmentIndex + 1} из ${assessmentQuestions.length}`;
   const pct = Math.round(((state.assessmentIndex + 1) / assessmentQuestions.length) * 100);
   $('#assessment-percent').textContent = `${pct}%`;
@@ -647,6 +645,22 @@ async function handleNextAssessment() {
       });
       state.profile.level = res.level || 'A1-A2';
       toast(`Ваш уровень определён как ${state.profile.level}! Сложность настроена.`, 'success');
+      state.assessmentIndex = 0;
+      state.assessmentAnswers = [];
+      const footer = $('.assessment-footer', $('#assessment-form'));
+      if (footer) footer.hidden = true;
+      if ($('#assessment-step-label')) $('#assessment-step-label').textContent = 'Тест пройден';
+      const qBox = $('#assessment-question');
+      if (qBox) {
+        qBox.innerHTML = `
+          <div class="assessment-complete-summary">
+            <h3>Уровень определён: ${escapeHTML(state.profile.level)}</h3>
+            <p class="muted small">Сложность диалогов и упражнений настроена. Вы можете пройти тест повторно в любой момент.</p>
+            <button class="button button-quiet button-small" id="restart-assessment" type="button">Пройти ещё раз</button>
+          </div>
+        `;
+        $('#restart-assessment')?.addEventListener('click', renderAssessmentQuestion);
+      }
       navigate('catalog');
     } catch (err) {
       toast(err.message, 'error');
@@ -833,14 +847,18 @@ function queueOfflineAction(action) {
   } catch {}
 }
 
+let _isSyncingOfflineQueue = false;
+
 async function syncOfflineQueue() {
-  if (!navigator.onLine) return;
+  if (!navigator.onLine || _isSyncingOfflineQueue) return;
+  _isSyncingOfflineQueue = true;
   try {
     const key = getOfflineQueueStorageKey();
     const raw = localStorage.getItem(key);
     const q = JSON.parse(raw || '[]');
     if (!q.length) return;
 
+    const syncedCount = q.length;
     const attempts = q.filter(i => i.type === 'attempt').map(i => i.payload);
     const reviews = q.filter(i => i.type === 'word_review').map(i => i.payload);
 
@@ -849,7 +867,13 @@ async function syncOfflineQueue() {
       body: { attempts, wordReviews: reviews }
     });
 
-    localStorage.removeItem(key);
+    const latestQueue = JSON.parse(localStorage.getItem(key) || '[]');
+    const remaining = latestQueue.slice(syncedCount);
+    if (remaining.length > 0) {
+      localStorage.setItem(key, JSON.stringify(remaining));
+    } else {
+      localStorage.removeItem(key);
+    }
     toast(`Офлайн-синхронизация: передано ${res.syncedAttempts || 0} заданий и ${res.syncedWords || 0} слов!`, 'success');
     if (res.syncedAttempts > 0) {
       const lang = state.profile?.targetLanguage || getActiveLanguage() || 'en';
@@ -861,6 +885,8 @@ async function syncOfflineQueue() {
     }
   } catch (err) {
     console.warn('Sync failed:', err);
+  } finally {
+    _isSyncingOfflineQueue = false;
   }
 }
 
@@ -1087,7 +1113,15 @@ function appendMessage(role, text, usedHint = false) {
   const translateBtn = $('.btn-translate-msg', row);
   const translationBox = $('.msg-translation-box', row);
   translateBtn?.addEventListener('click', async () => {
-    const sourceText = [speechText, tipText].filter(Boolean).join('\n\n').trim() || String(text ?? '').trim();
+    let textToTranslate = [speechText, tipText].filter(Boolean).join('\n\n').trim() || String(text ?? '').trim();
+    if (tipText) {
+      const letters = tipText.replace(/[^a-zA-Zа-яА-ЯёЁáéíóúñüąęćłńóśźżÁÉÍÓÚÑÜĄĘĆŁŃÓŚŹŻ]/g, '');
+      const cyr = (letters.match(/[а-яА-ЯёЁ]/g) || []).length;
+      if (letters.length > 0 && cyr / letters.length >= 0.4) {
+        textToTranslate = (speechText || '').trim();
+      }
+    }
+    const sourceText = textToTranslate;
     if (!sourceText || !translationBox) return;
 
     if (translationBox.dataset.loaded === '1') {
@@ -1986,7 +2020,7 @@ function updateOfflineStorageBadge(lang) {
   const statusBadge = $('#offline-storage-status');
   if (!statusBadge) return;
   const cached = getCachedOfflineExercises(lang);
-  statusBadge.innerHTML = `<span>●</span> Загружено офлайн (${cached.length})`;
+  statusBadge.innerHTML = `<span>●</span> Офлайн-кэш: ${cached.length}`;
 }
 
 async function preloadUserExerciseHistoryToOfflineCache(lang) {
@@ -2489,8 +2523,8 @@ async function loadProgressDashboard() {
       $('#prog-words-mastered').textContent = `Изучено (SRS): ${data.masteredWords ?? 0}`;
     }
     if ($('#prog-error-reduction')) {
-      const errRed = data.errorReductionPercent ?? 40;
-      $('#prog-error-reduction').textContent = `-${errRed}%`;
+      const errRed = data.errorReductionPercent ?? 0;
+      $('#prog-error-reduction').textContent = errRed > 0 ? `-${errRed}%` : '0%';
     }
 
     const indepCount = data.turns?.independentCount ?? 0;
@@ -2658,6 +2692,19 @@ function updateProfileUI() {
     footerAuth.hidden = isLoggedIn;
   }
 
+  const startGuestBtn = $('#start-guest');
+  if (startGuestBtn) {
+    startGuestBtn.innerHTML = isLoggedIn
+      ? 'Начать диалог <span aria-hidden="true">→</span>'
+      : 'Начать диалог без регистрации <span aria-hidden="true">→</span>';
+  }
+  const assessmentFootnote = $('.assessment-footnote');
+  if (assessmentFootnote) {
+    assessmentFootnote.innerHTML = isLoggedIn
+      ? '<span>♧</span> Уровень можно изменить в профиле в любой момент.'
+      : '<span>♧</span> Можно начать без регистрации. Уровень можно изменить в профиле в любой момент.';
+  }
+
   const initial = (p.name || 'G')[0].toUpperCase();
   $('#profile-avatar-initials').textContent = initial;
   $('#topbar-avatar').textContent = initial;
@@ -2806,7 +2853,11 @@ function generateRadarSvg(skills) {
 
 function openAuth(mode = 'login') {
   state.authMode = mode;
-  $$('.auth-tab').forEach(t => t.classList.toggle('active', t.dataset.authMode === mode));
+  $$('.auth-tab').forEach(t => {
+    const active = t.dataset.authMode === mode;
+    t.classList.toggle('active', active);
+    t.setAttribute('aria-selected', String(active));
+  });
   $('#auth-title').textContent = mode === 'login' ? 'Рады вас видеть!' : 'Создайте аккаунт';
   $('#auth-name-wrap').hidden = mode !== 'register';
   const loginLabel = $('#auth-login-label');
@@ -3010,7 +3061,12 @@ function initEventListeners() {
       if (target === 'dictionary') {
         navigate('dictionary');
       } else if (target.startsWith('practice') || target.startsWith('grammar') || target.startsWith('rule') || target.startsWith('vocab') || target.startsWith('listen')) {
+        const cat = target.includes(':') ? (target.split(':')[1] || 'all') : 'all';
         navigate('practice');
+        if (cat && cat !== 'all') {
+          $$('.practice-tab').forEach(tb => tb.classList.toggle('active', tb.dataset.category === cat));
+          loadPracticeExercises(cat);
+        }
       } else {
         const scenario = scenarios.find(s => s.id === target) ? target : (scenarios[0]?.id || 'cafe');
         startDialogue(scenario);
@@ -3517,17 +3573,27 @@ function initEventListeners() {
       state.activeDialogue = null;
       state.dialogueHistory = [];
       state.exercises = [];
+      state.practiceAnswers = {};
+      state.dailyPlan = [];
+      await Promise.allSettled([loadProfile(), loadDailyPlan(), loadProgressDashboard()]);
       toast('История обучения очищена.', 'success');
       navigate('today');
     });
   });
   $('#delete-account')?.addEventListener('click', () => {
     showConfirm('Вы уверены, что хотите безвозвратно удалить аккаунт?', async () => {
+      await apiRequest('/profile', { method: 'DELETE' });
       clearUserOfflineExerciseCache();
       try { localStorage.removeItem(getOfflineQueueStorageKey()); } catch {}
-      await apiRequest('/profile', { method: 'DELETE' });
       localStorage.removeItem('linguabot_user_id');
-      toast('Аккаунт удалён.');
+      localStorage.removeItem('linguabot_target_lang');
+      state.activeSessionId = null;
+      state.activeDialogue = null;
+      state.dialogueHistory = [];
+      state.exercises = [];
+      state.practiceAnswers = {};
+      toast('Аккаунт удалён.', 'success');
+      window.location.href = '/#today';
       window.location.reload();
     });
   });

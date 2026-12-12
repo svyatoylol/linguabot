@@ -797,6 +797,9 @@ body[data-theme="dark"] {
   border-color: var(--primary) !important;
   color: #fff !important;
 }
+[data-theme="dark"] .ex-question {
+  color: var(--ink) !important;
+}
 [data-theme="dark"] .ex-choice-btn {
   background: var(--surface-soft) !important;
   border-color: var(--line) !important;
@@ -805,6 +808,36 @@ body[data-theme="dark"] {
 [data-theme="dark"] .ex-choice-btn:hover {
   background: #202d45 !important;
   border-color: var(--primary) !important;
+}
+[data-theme="dark"] .ex-choice-btn.selected {
+  background: rgba(91, 129, 250, 0.22) !important;
+  border-color: var(--primary) !important;
+  color: #dbe6ff !important;
+}
+[data-theme="dark"] .ex-choice-btn.correct {
+  background: rgba(46, 180, 153, 0.22) !important;
+  border-color: #2eb499 !important;
+  color: #a7f3d0 !important;
+}
+[data-theme="dark"] .ex-choice-btn.incorrect {
+  background: rgba(231, 76, 94, 0.22) !important;
+  border-color: #e74c5e !important;
+  color: #fecdd3 !important;
+}
+[data-theme="dark"] .ex-feedback-box.correct {
+  background: rgba(46, 180, 153, 0.16) !important;
+  border-color: rgba(46, 180, 153, 0.4) !important;
+  color: #a7f3d0 !important;
+}
+[data-theme="dark"] .ex-feedback-box.incorrect {
+  background: rgba(231, 76, 94, 0.16) !important;
+  border-color: rgba(231, 76, 94, 0.4) !important;
+  color: #fecdd3 !important;
+}
+[data-theme="dark"] .ex-feedback-box.pending-offline {
+  background: rgba(245, 158, 11, 0.16) !important;
+  border-color: rgba(245, 158, 11, 0.4) !important;
+  color: #fde68a !important;
 }
 [data-theme="dark"] .ex-type-badge {
   background: var(--surface-soft) !important;

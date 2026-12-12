@@ -128,7 +128,19 @@ namespace VoiceService
                 }
                 process.StandardInput.Close();
 
-                await process.WaitForExitAsync(timeoutCts.Token);
+                try
+                {
+                    await process.WaitForExitAsync(timeoutCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    try
+                    {
+                        if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    }
+                    catch { }
+                    throw;
+                }
                 var stderr = await stderrTask;
 
                 if (process.ExitCode != 0)

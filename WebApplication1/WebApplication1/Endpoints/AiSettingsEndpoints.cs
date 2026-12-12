@@ -183,7 +183,31 @@ public static class AiSettingsEndpoints
     {
         if (string.IsNullOrWhiteSpace(baseUrl)) return true;
         if (!Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri)) return false;
-        return uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+
+        string host = uri.DnsSafeHost.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(host) || host == "localhost" || host.EndsWith(".local", StringComparison.Ordinal) || !host.Contains('.'))
+            return false;
+
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            if (IPAddress.IsLoopback(ip)) return false;
+            var bytes = ip.GetAddressBytes();
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && bytes.Length == 4)
+            {
+                if (bytes[0] == 10 || bytes[0] == 127 ||
+                    (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                    (bytes[0] == 192 && bytes[1] == 168) ||
+                    (bytes[0] == 169 && bytes[1] == 254))
+                    return false;
+            }
+            else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            {
+                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (bytes.Length > 0 && (bytes[0] & 0xFE) == 0xFC))
+                    return false;
+            }
+        }
+        return true;
     }
 
     private static string MaskApiKey(string? key)

@@ -196,6 +196,8 @@ public class AiProviderService : IAiProviderService
 
     public void UpdateSettings(UpdateAiSettingsRequest request)
     {
+        lock (_store.SyncRoot)
+        {
         var current = _store.CurrentAiSettings;
         if (current.ProviderKeys == null) current.ProviderKeys = new(StringComparer.OrdinalIgnoreCase);
         if (current.ProviderModels == null) current.ProviderModels = new(StringComparer.OrdinalIgnoreCase);
@@ -302,6 +304,7 @@ public class AiProviderService : IAiProviderService
         _store.SaveToDisk();
         _logger.LogInformation("AI Settings updated: Provider={Provider}, Model={Model}, BaseUrl={BaseUrl}",
             current.Provider, current.Model, current.BaseUrl);
+        }
     }
 
     private (string provider, string apiKey, string model, string baseUrl, int timeout, double temp) ResolveEffectiveConfig(User? user = null)
@@ -854,13 +857,22 @@ public class AiProviderService : IAiProviderService
         CancellationToken ct = default)
     {
         string cleanWord = (word ?? "").Trim();
+        toLang = string.IsNullOrWhiteSpace(toLang) ? "ru" : toLang.Trim();
         var config = ResolveEffectiveConfig(user);
 
         if (config.provider != "offline" && (!string.IsNullOrWhiteSpace(config.apiKey) || config.provider == "ollama" || config.provider == "vllm") && cleanWord.Length > 0)
         {
             try
             {
-                string prompt = $"Translate the word or short phrase '{cleanWord}' from '{fromLang}' to '{toLang}'. Provide natural translation into Russian, phonetic transcription in /.../, and a simple example sentence using it. Respond in strict JSON format: {{\"word\":\"{cleanWord}\",\"translation\":\"...\",\"transcription\":\"/.../\",\"contextPhrase\":\"...\"}} without markdown.";
+                string toLangName = (toLang ?? "ru").Trim().ToLowerInvariant() switch
+                {
+                    "ru" => "Russian",
+                    "en" => "English",
+                    "es" => "Spanish",
+                    "pl" => "Polish",
+                    _ => toLang ?? "Russian"
+                };
+                string prompt = $"Translate the word or short phrase '{cleanWord}' from '{fromLang}' to '{toLangName}'. Provide natural translation into {toLangName}, phonetic transcription in /.../, and a simple example sentence using it. Respond in strict JSON format: {{\"word\":\"{cleanWord}\",\"translation\":\"...\",\"transcription\":\"/.../\",\"contextPhrase\":\"...\"}} without markdown.";
                 string res = await GenerateReplyAsync("You are a concise multilingual dictionary translator. Output strict JSON only.", prompt, user, ct);
 
                 int s = res.IndexOf('{');

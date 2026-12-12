@@ -113,15 +113,22 @@ namespace VoiceService
                         break;
                     }
 
-                    // 1. Клиент отправил бинарное аудио (чанк речи пользователя после VAD)
+                    // 1. Клиент отправил бинарное аудио (чанк речи пользователя после VAD, макс. 10 МБ)
                     if (receiveResult.MessageType == WebSocketMessageType.Binary)
                     {
+                        const int MaxAudioBytes = 10 * 1024 * 1024;
                         var audioStream = new MemoryStream();
                         audioStream.Write(buffer, 0, receiveResult.Count);
 
                         while (!receiveResult.EndOfMessage)
                         {
                             receiveResult = await webSocket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                            if (audioStream.Length + receiveResult.Count > MaxAudioBytes)
+                            {
+                                audioStream.Dispose();
+                                await webSocket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "Audio payload too large", CancellationToken.None);
+                                return;
+                            }
                             audioStream.Write(buffer, 0, receiveResult.Count);
                         }
 
@@ -131,15 +138,21 @@ namespace VoiceService
                         // Асинхронно обрабатываем голосовую реплику и отслеживаем задачу на время звонка
                         callState.TrackTurn(ProcessTurnAsync(webSocket, audioStream, "speech.webm", callState, null, turnCts.Token));
                     }
-                    // 2. Клиент отправил текстовую команду (JSON)
+                    // 2. Клиент отправил текстовую команду (JSON, макс. 64 КБ)
                     else if (receiveResult.MessageType == WebSocketMessageType.Text)
                     {
-                        var jsonStream = new MemoryStream();
+                        const int MaxJsonBytes = 64 * 1024;
+                        using var jsonStream = new MemoryStream();
                         jsonStream.Write(buffer, 0, receiveResult.Count);
 
                         while (!receiveResult.EndOfMessage)
                         {
                             receiveResult = await webSocket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                            if (jsonStream.Length + receiveResult.Count > MaxJsonBytes)
+                            {
+                                await webSocket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "JSON payload too large", CancellationToken.None);
+                                return;
+                            }
                             jsonStream.Write(buffer, 0, receiveResult.Count);
                         }
 

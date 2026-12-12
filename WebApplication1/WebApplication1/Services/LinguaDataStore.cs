@@ -296,7 +296,7 @@ public class LinguaDataStore
                         AddedAt = DateTime.UtcNow.AddDays(-2),
                         NextReviewAt = DateTime.UtcNow,
                         RepetitionIntervalDays = 1,
-                        ConsecutiveCorrectAnswers = 1,
+                        ConsecutiveCorrectAnswers = 0,
                         IsMastered = false
                     };
                     DictionaryWords[dw.Id] = dw;
@@ -348,7 +348,7 @@ public class LinguaDataStore
         var items = new[]
         {
             (1, "Интервальное повторение", "3 карточки из личного словаря (SRS)", "repetition", "dictionary"),
-            (2, vocabTitle, vocabSub, "words", scenarioTarget),
+            (2, vocabTitle, vocabSub, "words", "practice:vocabulary"),
             (3, grammarTitle, grammarSub, "grammar", "practice:grammar"),
             (4, "Диалоговая практика", $"Живой диалог: {scenarioTitle}", "dialogue", scenarioTarget)
         };
@@ -723,23 +723,25 @@ public class LinguaDataStore
                 }
             }
 
-            if (userSessions.Count >= 1)
+            var currentUser = Users.Values.FirstOrDefault(u => u.Id == userId);
+
+            if (userSessions.Any(s => (s.IndependentTurnsCount + s.UsedHintsCount) >= 1 || Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user")))
                 Award("first_dialogue", "Первый разговор", "Успешно начат первый диалог с ИИ-тренером", "🎙️");
 
-            if (userSessions.Any(s => s.Mode == "NoCheatSheet" || (s.UsedHintsCount == 0 && (s.IndependentTurnsCount >= 1 || Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user")))))
+            if (userSessions.Any(s => s.UsedHintsCount == 0 && ((s.Mode == "NoCheatSheet" && s.IndependentTurnsCount >= 1) || s.IndependentTurnsCount >= 3 || Messages.Values.Count(m => m.SessionId == s.Id && m.Role == "user") >= 3)))
                 Award("no_cheat_sheet", "Без заготовки", "Успешный самостоятельный диалог без использования подсказок", "⚡");
 
-            if (userAttempts.Count(a => a.IsCorrect) >= 3 || userSessions.Count >= 2)
+            if (userAttempts.Count(a => a.IsCorrect) >= 5)
                 Award("master_exercises", "Практик", "Выполнено 5 адаптивных упражнений без ошибок", "🎯");
 
-            if (userWords.Count(w => w.IsMastered) >= 3 || userWords.Count >= 5)
+            int userAddedWordsCount = userWords.Count(w => currentUser != null && w.AddedAt >= currentUser.CreatedAt.AddMinutes(-1));
+            if (userWords.Count(w => w.IsMastered) >= 3 || userAddedWordsCount >= 5)
                 Award("vocab_builder", "Богатый словарный запас", "Добавлено 5+ слов в личный словарь", "📚");
 
-            if (userWords.Any(w => w.ConsecutiveCorrectAnswers > 0 || w.IsMastered) || userSessions.Count >= 1)
+            if (userWords.Count(w => w.ConsecutiveCorrectAnswers >= 1 || w.IsMastered) >= 3)
                 Award("srs_champion", "Интервальное повторение", "Регулярное повторение карточек", "🧠");
 
-            var currentUser = Users.Values.FirstOrDefault(u => u.Id == userId);
-            if (currentUser != null && currentUser.StreakDays >= 1)
+            if (currentUser != null && currentUser.StreakDays >= 3)
                 Award("streak_keeper", "Дисциплина", "Регулярные занятия без пропусков", "🔥");
         }
     }
@@ -860,6 +862,7 @@ public class LinguaDataStore
                     }
                     else
                     {
+                        ex.Attempts.Clear();
                         seenExKeys[dedupeKey] = ex.Id;
                         Exercises[ex.Id] = ex;
                     }
@@ -872,7 +875,8 @@ public class LinguaDataStore
                         at.ExerciseId = canonicalId;
                     }
                     Attempts[at.Id] = at;
-                    if (Exercises.TryGetValue(at.ExerciseId, out var linkedEx))
+                    if (Exercises.TryGetValue(at.ExerciseId, out var linkedEx) &&
+                        !linkedEx.Attempts.Any(a => a.Id == at.Id))
                     {
                         linkedEx.Attempts.Add(at);
                     }

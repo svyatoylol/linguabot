@@ -2891,7 +2891,7 @@ public class IntelligentLanguageEngine
         return new List<(int, string, string, string, string)>
         {
             (1, "Интервальное повторение", "3 карточки из личного словаря (SRS)", "repetition", "dictionary"),
-            (2, vocabTitle, vocabSub, "words", dialogueScenario),
+            (2, vocabTitle, vocabSub, "words", "practice:vocabulary"),
             (3, grammarTitle, grammarSub, "grammar", "practice:grammar"),
             (4, "Диалоговая практика", $"Ситуация «{scenarioTitle}» (свободная речь)", "dialogue", dialogueScenario)
         };

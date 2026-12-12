@@ -34,7 +34,10 @@ public static class OnboardingEndpoints
                     p.IsSelected = true;
                 }
                 if (!string.IsNullOrWhiteSpace(req.Goal))
-                    user.Role = req.Goal.Trim().ToLowerInvariant();
+                {
+                    var g = req.Goal.Trim().ToLowerInvariant();
+                    if (g is "travel" or "work" or "study") user.Role = g;
+                }
                 if (!string.IsNullOrWhiteSpace(req.Level))
                     user.Settings.Level = req.Level.Trim();
 
@@ -90,7 +93,10 @@ public static class OnboardingEndpoints
             if (!string.IsNullOrWhiteSpace(req.TargetLanguage))
                 user.Settings.LearningLanguage = req.TargetLanguage.Trim().ToLowerInvariant();
             if (!string.IsNullOrWhiteSpace(req.Goal))
-                user.Role = req.Goal.Trim().ToLowerInvariant();
+            {
+                var g = req.Goal.Trim().ToLowerInvariant();
+                if (g is "travel" or "work" or "study") user.Role = g;
+            }
 
             store.SaveToDisk();
             return Results.Ok(new { message = "Ответ сохранён.", step = req.Step });
@@ -104,11 +110,15 @@ public static class OnboardingEndpoints
             if (!string.IsNullOrWhiteSpace(req.TargetLanguage))
                 user.Settings.LearningLanguage = req.TargetLanguage.Trim().ToLowerInvariant();
             if (!string.IsNullOrWhiteSpace(req.Goal))
-                user.Role = req.Goal.Trim().ToLowerInvariant();
+            {
+                var g = req.Goal.Trim().ToLowerInvariant();
+                if (g is "travel" or "work" or "study") user.Role = g;
+            }
 
             // Оценка по ответам (beginner -> A1-A2, basic -> B1-B2, confident -> C1)
-            int confidentCount = req.Answers.Count(a => a.Contains("confident", StringComparison.OrdinalIgnoreCase) || a.Contains("advanced", StringComparison.OrdinalIgnoreCase));
-            int basicCount = req.Answers.Count(a => a.Contains("basic", StringComparison.OrdinalIgnoreCase) || a.Contains("intermediate", StringComparison.OrdinalIgnoreCase));
+            var answers = (req?.Answers ?? new List<string>()).Where(a => !string.IsNullOrWhiteSpace(a)).ToList();
+            int confidentCount = answers.Count(a => a.Contains("confident", StringComparison.OrdinalIgnoreCase) || a.Contains("advanced", StringComparison.OrdinalIgnoreCase));
+            int basicCount = answers.Count(a => a.Contains("basic", StringComparison.OrdinalIgnoreCase) || a.Contains("intermediate", StringComparison.OrdinalIgnoreCase));
 
             string calculatedLevel = "A1-A2";
             if (confidentCount >= 2) calculatedLevel = "C1";
@@ -154,7 +164,10 @@ public static class OnboardingEndpoints
             if (!string.IsNullOrWhiteSpace(req.TargetLanguage))
                 user.Settings.LearningLanguage = req.TargetLanguage.Trim().ToLowerInvariant();
             if (!string.IsNullOrWhiteSpace(req.Goal))
-                user.Role = req.Goal.Trim().ToLowerInvariant();
+            {
+                var g = req.Goal.Trim().ToLowerInvariant();
+                if (g is "travel" or "work" or "study") user.Role = g;
+            }
 
             store.SaveToDisk();
             return Results.Ok(new { message = "Тест отложен. Уровень можно изменить в любое время в профиле." });

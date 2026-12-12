@@ -130,6 +130,8 @@ namespace VoiceService
             {
                 if (string.IsNullOrWhiteSpace(text))
                     return Results.BadRequest(new { error = "Параметр 'text' обязателен." });
+                if (text.Length > 2000)
+                    return Results.BadRequest(new { error = "Текст для озвучки слишком длинный (максимум 2000 символов)." });
 
                 try
                 {

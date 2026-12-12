@@ -1,5 +1,7 @@
+using LinguaBot.Data;
 using LinguaBot.Models;
 using LinguaBot.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace LinguaBot.Endpoints;
 
@@ -22,6 +24,9 @@ public static class ProfileEndpoints
 
             lock (store.SyncRoot)
             {
+                // 1. Сначала валидируем все входные поля без мутации состояния
+                string? validatedEmail = null;
+                bool clearEmail = false;
                 if (req.Email != null)
                 {
                     var trimmedEmail = req.Email.Trim();
@@ -31,7 +36,7 @@ public static class ProfileEndpoints
                         {
                             return Results.BadRequest(new { error = "Нельзя удалить Email у аккаунта с паролем." });
                         }
-                        user.Email = null;
+                        clearEmail = true;
                     }
                     else if (!trimmedEmail.Equals("email не указан", StringComparison.OrdinalIgnoreCase))
                     {
@@ -51,10 +56,11 @@ public static class ProfileEndpoints
                             return Results.Conflict(new { error = "Этот Email уже используется другим аккаунтом." });
                         }
 
-                        user.Email = normalizedEmail;
+                        validatedEmail = normalizedEmail;
                     }
                 }
 
+                string? validatedRole = null;
                 if (!string.IsNullOrWhiteSpace(req.Role))
                 {
                     var normalizedRole = req.Role.Trim().ToLowerInvariant();
@@ -62,9 +68,36 @@ public static class ProfileEndpoints
                     {
                         return Results.BadRequest(new { error = "Недопустимая роль. Допустимые значения: travel, work, study." });
                     }
-                    user.Role = normalizedRole;
+                    validatedRole = normalizedRole;
                 }
 
+                string? validatedRemindersTime = null;
+                if (!string.IsNullOrWhiteSpace(req.RemindersTime))
+                {
+                    var rt = req.RemindersTime.Trim();
+                    if (!TimeSpan.TryParseExact(rt, @"hh\:mm", System.Globalization.CultureInfo.InvariantCulture, out _))
+                    {
+                        return Results.BadRequest(new { error = "Некорректный формат времени напоминаний (ожидается ЧЧ:ММ)." });
+                    }
+                    validatedRemindersTime = rt;
+                }
+
+                string? validatedTimeZone = null;
+                if (!string.IsNullOrWhiteSpace(req.TimeZone))
+                {
+                    var tz = req.TimeZone.Trim();
+                    if (tz.Length > 40 || !NotificationService.TryParseTimeZoneOffset(tz, out _))
+                    {
+                        return Results.BadRequest(new { error = "Некорректный часовой пояс." });
+                    }
+                    validatedTimeZone = tz;
+                }
+
+                // 2. Все проверки пройдены — применяем изменения
+                if (clearEmail) user.Email = null;
+                else if (validatedEmail != null) user.Email = validatedEmail;
+
+                if (validatedRole != null) user.Role = validatedRole;
                 if (!string.IsNullOrWhiteSpace(req.Name)) user.Name = req.Name.Trim();
                 if (!string.IsNullOrWhiteSpace(req.NativeLanguage)) user.Settings.NativeLanguage = req.NativeLanguage.Trim();
                 if (!string.IsNullOrWhiteSpace(req.TargetLanguage))
@@ -94,27 +127,8 @@ public static class ProfileEndpoints
                     if (p != null) p.SelectedLevel = req.Level.Trim();
                 }
                 if (req.RemindersEnabled.HasValue) user.RemindersEnabled = req.RemindersEnabled.Value;
-                if (!string.IsNullOrWhiteSpace(req.RemindersTime))
-                {
-                    var rt = req.RemindersTime.Trim();
-                    if (TimeSpan.TryParseExact(rt, @"hh\:mm", System.Globalization.CultureInfo.InvariantCulture, out _))
-                    {
-                        user.RemindersTime = rt;
-                    }
-                    else
-                    {
-                        return Results.BadRequest(new { error = "Некорректный формат времени напоминаний (ожидается ЧЧ:ММ)." });
-                    }
-                }
-                if (!string.IsNullOrWhiteSpace(req.TimeZone))
-                {
-                    var tz = req.TimeZone.Trim();
-                    if (tz.Length > 40 || !NotificationService.TryParseTimeZoneOffset(tz, out _))
-                    {
-                        return Results.BadRequest(new { error = "Некорректный часовой пояс." });
-                    }
-                    user.TimeZone = tz;
-                }
+                if (validatedRemindersTime != null) user.RemindersTime = validatedRemindersTime;
+                if (validatedTimeZone != null) user.TimeZone = validatedTimeZone;
 
                 store.Users[user.Id] = user;
                 if (selectedLangToEnsure != null)
@@ -172,7 +186,8 @@ public static class ProfileEndpoints
                 }
 
                 var langSessions = userSessions.Where(s => s.LanguageCode.Equals(l.Code, StringComparison.OrdinalIgnoreCase)).ToList();
-                int langWordsCount = userWords.Count(w => w.LanguageCode.Equals(l.Code, StringComparison.OrdinalIgnoreCase));
+                int activeLangSessions = langSessions.Count(s => s.Status == "Completed" || s.FinishedAt != null || (s.IndependentTurnsCount + s.UsedHintsCount) > 0);
+                int userAddedWordsCount = userWords.Count(w => w.LanguageCode.Equals(l.Code, StringComparison.OrdinalIgnoreCase) && w.AddedAt >= user.CreatedAt.AddMinutes(-1));
                 int langMasteredWords = userWords.Count(w => w.LanguageCode.Equals(l.Code, StringComparison.OrdinalIgnoreCase) && w.IsMastered);
 
                 bool isCurrent = user.Settings.LearningLanguage.Equals(l.Code, StringComparison.OrdinalIgnoreCase);
@@ -217,21 +232,19 @@ public static class ProfileEndpoints
                     .Distinct()
                     .Count();
 
-                int tasksComplete = langSessions.Count(s => s.Status == "Completed" || s.Messages.Count > 0 || s.IndependentTurnsCount > 0)
+                int tasksComplete = activeLangSessions
                     + langSolvedExercises
-                    + langWordsCount
+                    + userAddedWordsCount
                     + langReviewsCount
                     + completedDailyTasks;
 
-                int successfulTasks = langSessions.Count(s => s.Status == "Completed" || s.Messages.Count > 0 || s.IndependentTurnsCount > 0)
+                int successfulTasks = activeLangSessions
                     + langSolvedExercises
                     + langMasteredWords
                     + completedDailyTasks;
 
-                // Базовый процент уровня + реальная активность пользователя
-                int baseProg = profile.SelectedLevel switch { "C1" or "C2" => 75, "B2" => 60, "B1-B2" or "B1" => 50, _ => 25 };
-                int activityBonus = (tasksComplete * 3) + (langMasteredWords * 4);
-                int progress = Math.Clamp(baseProg + activityBonus, 15, 100);
+                // Честный прогресс по реальной активности пользователя
+                int progress = Math.Clamp((tasksComplete * 5) + (langMasteredWords * 5), 0, 100);
 
                 return new
                 {
@@ -258,34 +271,38 @@ public static class ProfileEndpoints
         });
 
         // Удаление истории обучения (контракт DELETE /api/profile/history)
-        app.MapDelete("/api/profile/history", (HttpContext ctx, LinguaDataStore store) =>
+        app.MapDelete("/api/profile/history", async (HttpContext ctx, LinguaDataStore store, ApplicationDbContext db, CancellationToken ct) =>
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
 
-            var userSessionIds = store.Sessions.Values.Where(s => s.UserId == user.Id).Select(s => s.Id).ToHashSet();
-
-            foreach (var sid in userSessionIds)
-            {
-                store.Sessions.TryRemove(sid, out _);
-                store.Analyses.TryRemove(sid, out _);
-
-                var msgIds = store.Messages.Values.Where(m => m.SessionId == sid).Select(m => m.Id).ToList();
-                foreach (var mid in msgIds) store.Messages.TryRemove(mid, out _);
-
-                var errIds = store.Errors.Values.Where(e => e.SessionId == sid).Select(e => e.Id).ToList();
-                foreach (var eid in errIds) store.Errors.TryRemove(eid, out _);
-
-                var exIds = store.Exercises.Values.Where(e => e.SessionId == sid).Select(e => e.Id).ToList();
-                foreach (var exid in exIds) store.Exercises.TryRemove(exid, out _);
-            }
-
             lock (store.SyncRoot)
             {
-                var userAiExIds = store.Exercises.Values.Where(e => e.SessionId == user.Id).Select(e => e.Id).ToList();
-                foreach (var exid in userAiExIds) store.Exercises.TryRemove(exid, out _);
+                var userSessionIds = store.Sessions.Values.Where(s => s.UserId == user.Id).Select(s => s.Id).ToHashSet();
 
-                var attemptIds = store.Attempts.Values.Where(a => a.UserId == user.Id).Select(a => a.Id).ToList();
-                foreach (var aid in attemptIds)
+                foreach (var sid in userSessionIds)
+                {
+                    store.Sessions.TryRemove(sid, out _);
+                    store.Analyses.TryRemove(sid, out _);
+
+                    foreach (var mid in store.Messages.Values.Where(m => m.SessionId == sid).Select(m => m.Id).ToList())
+                        store.Messages.TryRemove(mid, out _);
+
+                    foreach (var eid in store.Errors.Values.Where(e => e.SessionId == sid).Select(e => e.Id).ToList())
+                        store.Errors.TryRemove(eid, out _);
+
+                    foreach (var exid in store.Exercises.Values.Where(e => e.SessionId == sid).Select(e => e.Id).ToList())
+                        store.Exercises.TryRemove(exid, out _);
+                }
+
+                user.Sessions.Clear();
+
+                foreach (var eid in store.Errors.Values.Where(e => e.SessionId == user.Id).Select(e => e.Id).ToList())
+                    store.Errors.TryRemove(eid, out _);
+
+                foreach (var exid in store.Exercises.Values.Where(e => e.SessionId == user.Id).Select(e => e.Id).ToList())
+                    store.Exercises.TryRemove(exid, out _);
+
+                foreach (var aid in store.Attempts.Values.Where(a => a.UserId == user.Id).Select(a => a.Id).ToList())
                 {
                     if (store.Attempts.TryRemove(aid, out var removed) &&
                         store.Exercises.TryGetValue(removed.ExerciseId, out var ex))
@@ -293,21 +310,67 @@ public static class ProfileEndpoints
                         ex.Attempts.Remove(removed);
                     }
                 }
+
+                foreach (var achId in store.Achievements.Values.Where(a => a.UserId == user.Id).Select(a => a.Id).ToList())
+                    store.Achievements.TryRemove(achId, out _);
+
+                foreach (var pid in store.DailyPlanItems.Values.Where(p => p.UserId == user.Id).Select(p => p.Id).ToList())
+                    store.DailyPlanItems.TryRemove(pid, out _);
+
+                var ptIds = store.PlacementTests.Values.Where(pt => pt.UserId == user.Id).Select(pt => pt.Id).ToHashSet();
+                foreach (var ptId in ptIds)
+                {
+                    store.PlacementTests.TryRemove(ptId, out _);
+                    foreach (var eid in store.Errors.Values.Where(e => e.SessionId == ptId).Select(e => e.Id).ToList())
+                        store.Errors.TryRemove(eid, out _);
+                }
+                user.PlacementTests.Clear();
+
+                foreach (var recId in store.Recommendations.Values.Where(r => r.UserId == user.Id).Select(r => r.Id).ToList())
+                    store.Recommendations.TryRemove(recId, out _);
+                store.AddDefaultRecommendations(user.Id);
+
+                foreach (var notifId in store.Notifications.Values.Where(n => n.UserId == user.Id && n.Type.StartsWith("progress_", StringComparison.OrdinalIgnoreCase)).Select(n => n.Id).ToList())
+                    store.Notifications.TryRemove(notifId, out _);
+
+                foreach (var w in store.DictionaryWords.Values.Where(w => w.UserId == user.Id))
+                {
+                    w.ConsecutiveCorrectAnswers = 0;
+                    w.IsMastered = false;
+                    w.RepetitionIntervalDays = 1;
+                    w.NextReviewAt = DateTime.UtcNow;
+                }
+
+                user.StreakDays = 1;
+                user.DaysLearning = 1;
+                user.LastActiveDate = null;
+
+                store.EnsureDailyPlan(user.Id, user.Settings.LearningLanguage, user.Settings.Level, user.Role);
             }
 
             store.SaveToDisk();
+
+            try
+            {
+                await db.ExerciseAttempts.Where(a => a.UserId == user.Id).ExecuteDeleteAsync(ct);
+                await db.DialogueSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync(ct);
+            }
+            catch
+            {
+                // Не прерываем очистку истории при временной недоступности БД
+            }
 
             return Results.Ok(new { message = "История обучения успешно удалена." });
         });
 
         // Удаление аккаунта (контракт DELETE /api/profile)
-        app.MapDelete("/api/profile", (HttpContext ctx, LinguaDataStore store) =>
+        app.MapDelete("/api/profile", async (HttpContext ctx, LinguaDataStore store, ApplicationDbContext db, CancellationToken ct) =>
         {
             var user = AuthEndpoints.TryGetCurrentUser(ctx, store);
             if (user == null)
             {
-                ctx.Response.Cookies.Delete(AuthEndpoints.CookieName, new CookieOptions { Path = "/" });
-                return Results.Unauthorized();
+                AuthEndpoints.ClearUserCookie(ctx);
+                return Results.Json(new { error = "Сессия не найдена или истекла. Войдите в аккаунт и повторите удаление." }, statusCode: 401);
             }
 
             var uid = user.Id;
@@ -330,6 +393,8 @@ public static class ProfileEndpoints
                     foreach (var exid in store.Exercises.Values.Where(e => e.SessionId == sid).Select(e => e.Id).ToList())
                         store.Exercises.TryRemove(exid, out _);
                 }
+
+                user.Sessions.Clear();
 
                 foreach (var eid in store.Errors.Values.Where(e => e.SessionId == uid).Select(e => e.Id).ToList())
                     store.Errors.TryRemove(eid, out _);
@@ -358,8 +423,14 @@ public static class ProfileEndpoints
                 foreach (var recId in store.Recommendations.Values.Where(r => r.UserId == uid).Select(r => r.Id).ToList())
                     store.Recommendations.TryRemove(recId, out _);
 
-                foreach (var ptId in store.PlacementTests.Values.Where(pt => pt.UserId == uid).Select(pt => pt.Id).ToList())
+                var ptIds = store.PlacementTests.Values.Where(pt => pt.UserId == uid).Select(pt => pt.Id).ToHashSet();
+                foreach (var ptId in ptIds)
+                {
                     store.PlacementTests.TryRemove(ptId, out _);
+                    foreach (var eid in store.Errors.Values.Where(e => e.SessionId == ptId).Select(e => e.Id).ToList())
+                        store.Errors.TryRemove(eid, out _);
+                }
+                user.PlacementTests.Clear();
 
                 foreach (var subId in store.PushSubscriptions.Values.Where(s => s.UserId == uid).Select(s => s.Id).ToList())
                     store.PushSubscriptions.TryRemove(subId, out _);
@@ -368,7 +439,18 @@ public static class ProfileEndpoints
                     store.Notifications.TryRemove(notifId, out _);
             }
             store.SaveToDisk();
-            ctx.Response.Cookies.Delete(AuthEndpoints.CookieName, new CookieOptions { Path = "/" });
+
+            try
+            {
+                await db.PlacementTestSessions.Where(p => p.UserId == uid).ExecuteDeleteAsync(ct);
+                await db.Users.Where(u => u.Id == uid).ExecuteDeleteAsync(ct);
+            }
+            catch
+            {
+                // Не прерываем удаление аккаунта при временной недоступности БД
+            }
+
+            AuthEndpoints.ClearUserCookie(ctx);
 
             return Results.Ok(new { message = "Аккаунт успешно удалён." });
         });

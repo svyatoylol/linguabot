@@ -224,11 +224,11 @@ public static class DialogueEndpoints
                 store.RecordUserActivity(currentUser.Id, session.LanguageCode, "grammar", 2);
             }
 
-            // Формируем историю для генерации ответа
+            // Формируем историю для генерации ответа (20 последних реплик)
             var history = store.Messages.Values
                 .Where(m => m.SessionId == sessionId)
                 .OrderBy(m => m.CreatedAt)
-                .Take(20)
+                .TakeLast(20)
                 .ToList();
 
             var scenario = catalog.GetById(session.Scenario);
@@ -265,6 +265,23 @@ public static class DialogueEndpoints
 
             // Проверка на ошибки и деликатная обратная связь без перебивания
             var detectedErr = engine.QuickDetectError(userMsg.Content, session.LanguageCode);
+            if (detectedErr == null && botReply.Contains("💡", StringComparison.Ordinal))
+            {
+                int bulbPos = botReply.IndexOf("💡", StringComparison.Ordinal);
+                string aiTipText = botReply[(bulbPos + "💡".Length)..].Trim();
+                if (!string.IsNullOrWhiteSpace(aiTipText))
+                {
+                    detectedErr = new LinguaBot.Models.Analysis.DetectedErrorResult
+                    {
+                        OriginalText = userMsg.Content,
+                        CorrectedText = "",
+                        Explanation = aiTipText,
+                        Category = "Grammar",
+                        Severity = 2
+                    };
+                }
+            }
+
             if (detectedErr != null)
             {
                 if (!store.Errors.Values.Any(e => e.SessionId == session.Id && string.Equals(e.OriginalText, detectedErr.OriginalText, StringComparison.OrdinalIgnoreCase)))
@@ -365,13 +382,17 @@ public static class DialogueEndpoints
                 return Results.NotFound(new { error = "Диалог не найден." });
             }
 
+            bool wasAlreadyCompleted = string.Equals(session.Status, "Completed", StringComparison.OrdinalIgnoreCase);
             session.Status = "Completed";
-            session.FinishedAt = DateTime.UtcNow;
+            session.FinishedAt ??= DateTime.UtcNow;
 
             var analysis = await analysisService.AnalyzeAsync(sessionId, ct);
 
-            store.RecordUserActivity(user.Id, session.LanguageCode, "speaking", 4, isTaskCompleted: true);
-            store.CompleteDailyPlanStep(user.Id, "dialogue", session.LanguageCode);
+            if (!wasAlreadyCompleted)
+            {
+                store.RecordUserActivity(user.Id, session.LanguageCode, "speaking", 4, isTaskCompleted: true);
+                store.CompleteDailyPlanStep(user.Id, "dialogue", session.LanguageCode);
+            }
             store.UpdateRecommendationsFromErrors(user.Id, session.LanguageCode);
             store.SaveToDisk();
 
@@ -474,7 +495,11 @@ public static class DialogueEndpoints
         {
             var user = AuthEndpoints.GetOrCreateCurrentUser(ctx, store);
             var history = store.Sessions.Values
-                .Where(s => s.UserId == user.Id)
+                .Where(s => s.UserId == user.Id &&
+                    (s.Status == "Completed" ||
+                     s.FinishedAt != null ||
+                     (s.IndependentTurnsCount + s.UsedHintsCount) > 0 ||
+                     store.Messages.Values.Any(m => m.SessionId == s.Id && m.Role == "user")))
                 .OrderByDescending(s => s.StartedAt)
                 .Select(s =>
                 {

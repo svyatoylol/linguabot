@@ -133,10 +133,13 @@ catch (Exception ex)
     Console.WriteLine($"[Database Warning] PostgreSQL is not reachable: {ex.Message}. Using resilient LinguaDataStore (App_Data/linguabot_store.json) for offline/demo mode.");
 }
 
-app.UseForwardedHeaders(new ForwardedHeadersOptions
+var forwardedOptions = new ForwardedHeadersOptions
 {
     ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
-});
+};
+forwardedOptions.KnownNetworks.Clear();
+forwardedOptions.KnownProxies.Clear();
+app.UseForwardedHeaders(forwardedOptions);
 
 app.UseCors();
 app.UseDefaultFiles();

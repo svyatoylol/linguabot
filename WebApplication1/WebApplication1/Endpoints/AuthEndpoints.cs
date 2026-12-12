@@ -675,7 +675,7 @@ public static class AuthEndpoints
         app.MapPost("/api/auth/logout", (HttpContext ctx) =>
         {
             ctx.Items.Remove(HttpContextUserKey);
-            ctx.Response.Cookies.Delete(CookieName, new CookieOptions { Path = "/" });
+            ClearUserCookie(ctx);
             return Results.Ok(new { message = "Вы вышли из аккаунта." });
         });
     }
@@ -791,6 +791,18 @@ public static class AuthEndpoints
             Secure = ctx.Request.IsHttps,
             SameSite = SameSiteMode.Lax,
             MaxAge = TimeSpan.FromDays(365),
+            IsEssential = true
+        });
+    }
+
+    public static void ClearUserCookie(HttpContext ctx)
+    {
+        ctx.Response.Cookies.Delete(CookieName, new CookieOptions
+        {
+            Path = "/",
+            HttpOnly = true,
+            Secure = ctx.Request.IsHttps,
+            SameSite = SameSiteMode.Lax,
             IsEssential = true
         });
     }
